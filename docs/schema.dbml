@@ -1,0 +1,152 @@
+// Projeto: Magic Anki Deck Generator
+// Banco alvo: PostgreSQL 17
+// Modelagem: Dbdiagram.io
+
+Table users {
+  id uuid [pk]
+  name varchar(120)
+  email varchar(255) [unique]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+Table decks {
+  id uuid [pk]
+  user_id uuid [not null, ref: > users.id]
+  name varchar(180) [not null]
+  description text
+  anki_deck_id bigint [not null, unique]
+  anki_model_id bigint [not null]
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+Table cards {
+  id uuid [pk]
+  scryfall_id uuid [not null, unique]
+  oracle_id uuid
+  name varchar(255) [not null]
+  lang varchar(10)
+  layout varchar(50)
+  type_line text
+  mana_cost varchar(80)
+  cmc numeric(6,2)
+  oracle_text text
+  colors jsonb
+  color_identity jsonb
+  set_code varchar(20)
+  collector_number varchar(40)
+  rarity varchar(30)
+  scryfall_uri text
+  uri text
+  image_small text
+  image_normal text
+  image_large text
+  image_png text
+  image_art_crop text
+  image_border_crop text
+  raw_scryfall_json jsonb [not null]
+  last_synced_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+Table card_faces {
+  id uuid [pk]
+  card_id uuid [not null, ref: > cards.id]
+  face_index int [not null]
+  name varchar(255) [not null]
+  mana_cost varchar(80)
+  type_line text
+  oracle_text text
+  colors jsonb
+  power varchar(20)
+  toughness varchar(20)
+  loyalty varchar(20)
+  image_small text
+  image_normal text
+  image_large text
+  image_png text
+  image_art_crop text
+  image_border_crop text
+  raw_face_json jsonb
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (card_id, face_index) [unique]
+  }
+}
+
+Table deck_cards {
+  id uuid [pk]
+  deck_id uuid [not null, ref: > decks.id]
+  card_id uuid [not null, ref: > cards.id]
+  quantity int [not null, default: 1]
+  board_section varchar(30) [not null, default: 'mainboard']
+  input_order int
+  original_input_name varchar(255)
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (deck_id, card_id, board_section) [unique]
+  }
+}
+
+Table anki_notes {
+  id uuid [pk]
+  deck_id uuid [not null, ref: > decks.id]
+  card_id uuid [not null, ref: > cards.id]
+  anki_guid varchar(255) [not null, unique]
+  front_card_name text [not null]
+  front_art_html text [not null]
+  back_full_card_html text [not null]
+  tags jsonb
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (deck_id, card_id) [unique]
+  }
+}
+
+Table anki_media_files {
+  id uuid [pk]
+  card_id uuid [not null, ref: > cards.id]
+  card_face_id uuid [ref: > card_faces.id]
+  media_kind varchar(40) [not null]
+  source_url text [not null]
+  filename varchar(255) [not null, unique]
+  mime_type varchar(80)
+  file_size_bytes bigint
+  sha256 varchar(64)
+  downloaded_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+}
+
+Table deck_versions {
+  id uuid [pk]
+  deck_id uuid [not null, ref: > decks.id]
+  version_number int [not null]
+  change_summary text
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (deck_id, version_number) [unique]
+  }
+}
+
+Table anki_exports {
+  id uuid [pk]
+  deck_id uuid [not null, ref: > decks.id]
+  deck_version_id uuid [ref: > deck_versions.id]
+  status varchar(30) [not null, default: 'pending']
+  apkg_filename varchar(255)
+  apkg_file_path text
+  error_message text
+  generated_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}

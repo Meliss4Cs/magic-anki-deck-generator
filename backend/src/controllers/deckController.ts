@@ -1,0 +1,67 @@
+import type { Request, Response } from "express";
+import { z } from "zod";
+import { allDecks, archiveDeck, createDeck, findDeck, previewDeck } from "../services/deckService.js";
+import { generateApkg, toPublicDeck } from "../services/ankiService.js";
+
+const deckInputSchema = z.object({
+  name: z.string().min(1, "Nome do deck e obrigatorio."),
+  description: z.string().optional(),
+  cardList: z.string().min(1, "Lista de cartas e obrigatoria."),
+});
+
+export async function previewDeckController(req: Request, res: Response) {
+  const input = deckInputSchema.pick({ cardList: true }).safeParse(req.body);
+  if (!input.success) {
+    return res.status(400).json({ message: input.error.errors[0]?.message });
+  }
+
+  const preview = await previewDeck(input.data.cardList);
+  return res.json(preview);
+}
+
+export async function createDeckController(req: Request, res: Response) {
+  const input = deckInputSchema.safeParse(req.body);
+  if (!input.success) {
+    return res.status(400).json({ message: input.error.errors[0]?.message });
+  }
+
+  const result = await createDeck({
+    name: input.data.name,
+    description: input.data.description,
+    cardList: input.data.cardList,
+  });
+  return res.status(201).json({
+    deck: toPublicDeck(result.deck),
+    preview: result.preview,
+  });
+}
+
+export async function listDecksController(_req: Request, res: Response) {
+  const decks = await allDecks();
+  return res.json(decks.map(toPublicDeck));
+}
+
+export async function getDeckController(req: Request, res: Response) {
+  const deck = await findDeck(String(req.params.deckId));
+  if (!deck) {
+    return res.status(404).json({ message: "Deck nao encontrado." });
+  }
+
+  return res.json(toPublicDeck(deck));
+}
+
+export async function deleteDeckController(req: Request, res: Response) {
+  const deck = await archiveDeck(String(req.params.deckId));
+  return res.json(toPublicDeck(deck));
+}
+
+export async function generateDeckController(req: Request, res: Response) {
+  const result = await generateApkg(String(req.params.deckId));
+  return res.status(201).json({
+    export: {
+      ...result.export,
+      id: result.export.id,
+    },
+    downloadUrl: result.downloadUrl,
+  });
+}
