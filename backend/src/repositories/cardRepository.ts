@@ -13,6 +13,20 @@ function imageFields(images?: ScryfallCard["image_uris"]) {
   };
 }
 
+export async function findCardByNameInDatabase(name: string) {
+  return prisma.card.findFirst({
+    where: {
+      name: {
+        equals: name,
+        mode: "insensitive",
+      },
+    },
+    include: {
+      faces: true,
+    },
+  });
+}
+
 function faceImageFields(images?: ScryfallCardFace["image_uris"]) {
   return {
     imageSmall: images?.small,

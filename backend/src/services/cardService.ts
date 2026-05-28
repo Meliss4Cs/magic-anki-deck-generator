@@ -1,6 +1,9 @@
 import type { Card, CardFace } from "@prisma/client";
 import { findCardByName, ScryfallLookupError } from "../lib/scryfallClient.js";
-import { upsertCardFromScryfall } from "../repositories/cardRepository.js";
+import {
+  findCardByNameInDatabase,
+  upsertCardFromScryfall,
+} from "../repositories/cardRepository.js";
 import type { ParsedCardLine } from "../utils/parseCardList.js";
 
 export type PreviewCard = {
@@ -25,7 +28,22 @@ function wait(ms: number) {
 }
 
 export async function resolveCardLine(line: ParsedCardLine): Promise<PreviewCard> {
-  const scryfallCard = await findCardByName(line.name);
+  const normalizedName = line.name.trim();
+
+  const existingCard = await findCardByNameInDatabase(normalizedName);
+
+  if (existingCard) {
+    console.log("CARTA ENCONTRADA NO BANCO:", existingCard.name);
+
+    return {
+      quantity: line.quantity,
+      inputOrder: line.inputOrder,
+      originalInputName: line.name,
+      card: existingCard,
+    };
+  }
+
+  const scryfallCard = await findCardByName(normalizedName);
   const card = await upsertCardFromScryfall(scryfallCard);
 
   return {
@@ -50,9 +68,10 @@ export async function previewCards(lines: ParsedCardLine[]) {
           inputOrder: line.inputOrder,
           originalLine: line.originalLine,
           name: line.name,
-          message: error.code === "not_found"
-            ? `A carta "${line.name}" nao foi encontrada na Scryfall.`
-            : error.message,
+          message:
+            error.code === "not_found"
+              ? `A carta "${line.name}" nao foi encontrada na Scryfall.`
+              : error.message,
           code: error.code,
         });
       } else {

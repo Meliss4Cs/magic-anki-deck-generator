@@ -98,12 +98,8 @@ def main() -> int:
 </div>
 """,
                 "afmt": """
-{{FrontSide}}
-
-<hr>
-
 <div class="card-back">
-  <h3>Verso</h3>
+  <h3></h3>
   <div class="full-card">
     {{BackFullCardHtml}}
   </div>

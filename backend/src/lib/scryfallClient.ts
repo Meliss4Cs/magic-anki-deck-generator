@@ -48,6 +48,8 @@ export async function findCardByName(name: string): Promise<ScryfallCard> {
     const url = new URL("/cards/named", SCRYFALL_BASE_URL);
     url.searchParams.set("fuzzy", name);
 
+    console.log("BUSCANDO CARTA NO SCRYFALL:", name);
+
     const response = await fetch(url, {
       headers: {
         Accept: "application/json",
