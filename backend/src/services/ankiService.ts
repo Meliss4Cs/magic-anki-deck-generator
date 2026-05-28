@@ -165,7 +165,7 @@ async function buildCardMedia(card: CardWithFaces): Promise<{
 }
 
 function callPythonGenerator(payloadPath: string): Promise<{ filePath: string; filename: string }> {
-  const pythonBin = process.env.PYTHON_BIN || "python";
+  const pythonBin = process.env.PYTHON_BIN || "python3";
   const scriptPath = path.join(backendRoot, "anki-generator", "generate_apkg.py");
 
   return new Promise((resolve, reject) => {
