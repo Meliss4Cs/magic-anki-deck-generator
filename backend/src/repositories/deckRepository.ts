@@ -25,6 +25,19 @@ export async function getDeck(deckId: string) {
   });
 }
 
+export async function getDeckWithCards(deckId: string) {
+  return prisma.deck.findUnique({
+    where: { id: deckId },
+    include: {
+      deckCards: {
+        include: {
+          card: true,
+        },
+      },
+    },
+  });
+}
+
 export async function deactivateDeck(deckId: string) {
   return prisma.deck.update({
     where: { id: deckId },
@@ -57,5 +70,81 @@ export async function createDeckCard(input: {
       inputOrder: input.inputOrder,
       originalInputName: input.originalInputName,
     },
+  });
+}
+
+export async function replaceDeckCards(
+  deckId: string,
+  cards: Array<{
+    cardId: string;
+    quantity: number;
+    inputOrder: number;
+    originalInputName: string;
+  }>,
+) {
+  return prisma.$transaction(async (tx) => {
+    const requestedCardIds = cards.map((card) => card.cardId);
+    const removedDeckCards = await tx.deckCard.findMany({
+      where: {
+        deckId,
+        boardSection: "mainboard",
+        cardId: {
+          notIn: requestedCardIds,
+        },
+      },
+      select: {
+        cardId: true,
+      },
+    });
+    const removedCardIds = removedDeckCards.map((deckCard) => deckCard.cardId);
+
+    if (removedCardIds.length > 0) {
+      await tx.ankiNote.deleteMany({
+        where: {
+          deckId,
+          cardId: {
+            in: removedCardIds,
+          },
+        },
+      });
+    }
+
+    await tx.deckCard.deleteMany({
+      where: {
+        deckId,
+        boardSection: "mainboard",
+        cardId: {
+          notIn: requestedCardIds,
+        },
+      },
+    });
+
+    for (const card of cards) {
+      await tx.deckCard.upsert({
+        where: {
+          deckId_cardId_boardSection: {
+            deckId,
+            cardId: card.cardId,
+            boardSection: "mainboard",
+          },
+        },
+        update: {
+          quantity: card.quantity,
+          inputOrder: card.inputOrder,
+          originalInputName: card.originalInputName,
+        },
+        create: {
+          deckId,
+          cardId: card.cardId,
+          quantity: card.quantity,
+          inputOrder: card.inputOrder,
+          originalInputName: card.originalInputName,
+        },
+      });
+    }
+
+    return tx.deck.findUniqueOrThrow({
+      where: { id: deckId },
+    });
   });
 }

@@ -1,12 +1,16 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
-import { allDecks, archiveDeck, createDeck, findDeck, previewDeck } from "../services/deckService.js";
+import { allDecks, archiveDeck, createDeck, findDeck, previewDeck, updateDeck } from "../services/deckService.js";
 import { generateApkg, toPublicDeck } from "../services/ankiService.js";
 
 const deckInputSchema = z.object({
-  name: z.string().min(1, "Nome do deck e obrigatorio."),
+  name: z.string().trim().min(1, "Informe um nome para o deck antes de continuar."),
   description: z.string().optional(),
-  cardList: z.string().min(1, "Lista de cartas e obrigatoria."),
+  cardList: z.string().trim().min(1, "Lista de cartas e obrigatoria."),
+});
+
+const deckUpdateInputSchema = z.object({
+  cardList: z.string().trim().min(1, "Lista de cartas e obrigatoria."),
 });
 
 export async function previewDeckController(req: Request, res: Response) {
@@ -33,6 +37,24 @@ export async function createDeckController(req: Request, res: Response) {
   return res.status(201).json({
     deck: toPublicDeck(result.deck),
     preview: result.preview,
+  });
+}
+
+export async function updateDeckController(req: Request, res: Response) {
+  const input = deckUpdateInputSchema.safeParse(req.body);
+  if (!input.success) {
+    return res.status(400).json({ message: input.error.errors[0]?.message });
+  }
+
+  const result = await updateDeck({
+    deckId: String(req.params.deckId),
+    cardList: input.data.cardList,
+  });
+
+  return res.json({
+    deck: toPublicDeck(result.deck),
+    preview: result.preview,
+    changes: result.changes,
   });
 }
 

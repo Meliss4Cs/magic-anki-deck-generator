@@ -23,6 +23,7 @@ export type PreviewCard = {
   quantity: number;
   inputOrder: number;
   originalInputName: string;
+  resolutionSource: "database" | "scryfall";
   card: Card;
 };
 
@@ -50,6 +51,21 @@ export type Deck = {
 export type CreateDeckResponse = {
   deck: Deck;
   preview: DeckPreviewResponse;
+};
+
+export type UpdateDeckResponse = {
+  deck: Deck;
+  preview: DeckPreviewResponse;
+  changes: {
+    kept: number;
+    addedFromDatabase: number;
+    addedFromScryfall: number;
+    removed: Array<{
+      cardId: string;
+      name: string;
+      quantity: number;
+    }>;
+  };
 };
 
 export type GenerateResponse = {

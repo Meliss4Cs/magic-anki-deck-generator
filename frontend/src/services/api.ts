@@ -1,15 +1,21 @@
-import type { CreateDeckResponse, DeckPreviewResponse, GenerateResponse } from "../types/api";
+import type { CreateDeckResponse, Deck, DeckPreviewResponse, GenerateResponse, UpdateDeckResponse } from "../types/api";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3333/api";
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(options?.headers || {}),
-    },
-    ...options,
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      headers: {
+        "Content-Type": "application/json",
+        ...(options?.headers || {}),
+      },
+      ...options,
+    });
+  } catch {
+    throw new Error("Nao foi possivel conectar ao backend.");
+  }
 
   const isJson = response.headers.get("content-type")?.includes("application/json");
   const data = isJson ? await response.json() : undefined;
@@ -31,6 +37,17 @@ export function previewDeck(cardList: string) {
 export function createDeck(input: { name: string; description?: string; cardList: string }) {
   return request<CreateDeckResponse>("/decks", {
     method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function listDecks() {
+  return request<Deck[]>("/decks");
+}
+
+export function updateDeck(deckId: string, input: { cardList: string }) {
+  return request<UpdateDeckResponse>(`/decks/${deckId}`, {
+    method: "PUT",
     body: JSON.stringify(input),
   });
 }

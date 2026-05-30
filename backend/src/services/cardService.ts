@@ -11,6 +11,7 @@ export type PreviewCard = {
   inputOrder: number;
   originalInputName: string;
   card: Card & { faces: CardFace[] };
+  resolutionSource: "database" | "scryfall";
 };
 
 export type PreviewError = {
@@ -33,13 +34,12 @@ export async function resolveCardLine(line: ParsedCardLine): Promise<PreviewCard
   const existingCard = await findCardByNameInDatabase(normalizedName);
 
   if (existingCard) {
-    console.log("CARTA ENCONTRADA NO BANCO:", existingCard.name);
-
     return {
       quantity: line.quantity,
       inputOrder: line.inputOrder,
       originalInputName: line.name,
       card: existingCard,
+      resolutionSource: "database",
     };
   }
 
@@ -51,17 +51,37 @@ export async function resolveCardLine(line: ParsedCardLine): Promise<PreviewCard
     inputOrder: line.inputOrder,
     originalInputName: line.name,
     card,
+    resolutionSource: "scryfall",
   };
 }
 
 export async function previewCards(lines: ParsedCardLine[]) {
   const cards: PreviewCard[] = [];
   const errors: PreviewError[] = [];
+  const resolvedByName = new Map<string, PreviewCard>();
 
   for (const line of lines) {
     try {
-      const card = await resolveCardLine(line);
+      const normalizedName = line.name.trim().toLocaleLowerCase();
+      const cached = resolvedByName.get(normalizedName);
+      const card = cached
+        ? {
+            ...cached,
+            quantity: line.quantity,
+            inputOrder: line.inputOrder,
+            originalInputName: line.name,
+          }
+        : await resolveCardLine(line);
+
+      if (!cached) {
+        resolvedByName.set(normalizedName, card);
+      }
+
       cards.push(card);
+
+      if (!cached && card.resolutionSource === "scryfall") {
+        await wait(SCRYFALL_DELAY_MS);
+      }
     } catch (error) {
       if (error instanceof ScryfallLookupError) {
         errors.push({
@@ -84,8 +104,6 @@ export async function previewCards(lines: ParsedCardLine[]) {
         });
       }
     }
-
-    await wait(SCRYFALL_DELAY_MS);
   }
 
   return { cards, errors };

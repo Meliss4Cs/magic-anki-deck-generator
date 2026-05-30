@@ -1,8 +1,8 @@
-import { AlertCircle, CheckCircle2, Download, Loader2, Search, Wand2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { AlertCircle, CheckCircle2, Download, FolderOpen, Loader2, Plus, RefreshCcw, Search, Wand2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { z } from "zod";
-import { absoluteDownloadUrl, createDeck, generateApkg, previewDeck } from "./services/api";
-import type { Deck, DeckPreviewResponse } from "./types/api";
+import { absoluteDownloadUrl, createDeck, generateApkg, listDecks, previewDeck, updateDeck } from "./services/api";
+import type { Deck, DeckPreviewResponse, UpdateDeckResponse } from "./types/api";
 import "./styles.css";
 
 const SAMPLE_LIST = `4 Lightning Bolt
@@ -16,21 +16,84 @@ const deckFormSchema = z.object({
   cardList: z.string().trim().min(1, "Informe a lista de cartas antes de gerar o arquivo .apkg."),
 });
 
+const deckUpdateSchema = z.object({
+  selectedDeckId: z.string().trim().min(1, "Selecione um deck salvo antes de atualizar."),
+  cardList: z.string().trim().min(1, "Informe a lista de cartas antes de atualizar o deck."),
+});
+
 function firstImage(card: DeckPreviewResponse["cards"][number]["card"]) {
   return card.faces[0]?.imageArtCrop || card.imageArtCrop || card.imageNormal || card.faces[0]?.imageNormal;
 }
 
+function changesMessage(changes?: UpdateDeckResponse["changes"]) {
+  if (!changes) {
+    return "";
+  }
+
+  const added = changes.addedFromDatabase + changes.addedFromScryfall;
+  return `Mantidas: ${changes.kept}. Adicionadas: ${added}. Removidas: ${changes.removed.length}.`;
+}
+
 export default function App() {
+  const [mode, setMode] = useState<"create" | "update">("create");
   const [deckName, setDeckName] = useState("");
   const [description, setDescription] = useState("");
   const [cardList, setCardList] = useState(SAMPLE_LIST);
+  const [decks, setDecks] = useState<Deck[]>([]);
+  const [selectedDeckId, setSelectedDeckId] = useState("");
   const [preview, setPreview] = useState<DeckPreviewResponse | null>(null);
-  const [createdDeck, setCreatedDeck] = useState<Deck | null>(null);
+  const [currentDeck, setCurrentDeck] = useState<Deck | null>(null);
+  const [lastChanges, setLastChanges] = useState<UpdateDeckResponse["changes"] | null>(null);
   const [downloadUrl, setDownloadUrl] = useState("");
-  const [loading, setLoading] = useState<"preview" | "create" | "generate" | null>(null);
+  const [loading, setLoading] = useState<"preview" | "create" | "update" | "generate" | "decks" | null>(null);
   const [message, setMessage] = useState("");
 
-  const canGenerate = useMemo(() => cardList.trim().length > 0, [cardList]);
+  const selectedDeck = useMemo(
+    () => decks.find((deck) => deck.id === selectedDeckId) || null,
+    [decks, selectedDeckId],
+  );
+  const canSubmit = useMemo(() => {
+    if (!cardList.trim()) {
+      return false;
+    }
+
+    if (mode === "create") {
+      return true;
+    }
+
+    return Boolean(selectedDeckId);
+  }, [cardList, mode, selectedDeckId]);
+
+  async function loadSavedDecks() {
+    setLoading("decks");
+
+    try {
+      const result = await listDecks();
+      setDecks(result);
+
+      if (!selectedDeckId && result[0]) {
+        setSelectedDeckId(result[0].id);
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Erro ao carregar decks salvos.");
+    } finally {
+      setLoading(null);
+    }
+  }
+
+  useEffect(() => {
+    if (mode === "update") {
+      void loadSavedDecks();
+    }
+  }, [mode]);
+
+  function selectMode(nextMode: "create" | "update") {
+    setMode(nextMode);
+    setMessage("");
+    setDownloadUrl("");
+    setCurrentDeck(null);
+    setLastChanges(null);
+  }
 
   async function handlePreview() {
     setMessage("");
@@ -40,7 +103,8 @@ export default function App() {
     try {
       const result = await previewDeck(cardList);
       setPreview(result);
-      setCreatedDeck(null);
+      setCurrentDeck(null);
+      setLastChanges(null);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Erro ao buscar cartas.");
     } finally {
@@ -48,7 +112,45 @@ export default function App() {
     }
   }
 
-  async function handleCreateAndGenerate() {
+  async function handleSubmitAndGenerate() {
+    if (mode === "update") {
+      const validation = deckUpdateSchema.safeParse({
+        selectedDeckId,
+        cardList,
+      });
+
+      if (!validation.success) {
+        setMessage(validation.error.issues[0]?.message || "Verifique os dados do formulário.");
+        return;
+      }
+
+      setMessage("");
+      setDownloadUrl("");
+      setLoading("update");
+
+      try {
+        const updated = await updateDeck(validation.data.selectedDeckId, {
+          cardList: validation.data.cardList,
+        });
+
+        setCurrentDeck(updated.deck);
+        setPreview(updated.preview);
+        setLastChanges(updated.changes);
+        setLoading("generate");
+
+        const generated = await generateApkg(updated.deck.id);
+
+        setDownloadUrl(absoluteDownloadUrl(generated.downloadUrl));
+        setMessage(`Deck atualizado e arquivo .apkg gerado. ${changesMessage(updated.changes)}`);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Erro ao atualizar deck.");
+      } finally {
+        setLoading(null);
+      }
+
+      return;
+    }
+
     const validation = deckFormSchema.safeParse({
       deckName,
       description,
@@ -71,8 +173,9 @@ export default function App() {
         cardList: validation.data.cardList,
       });
 
-      setCreatedDeck(created.deck);
+      setCurrentDeck(created.deck);
       setPreview(created.preview);
+      setLastChanges(null);
 
       setLoading("generate");
 
@@ -80,6 +183,7 @@ export default function App() {
 
       setDownloadUrl(absoluteDownloadUrl(generated.downloadUrl));
       setMessage("Arquivo .apkg gerado com sucesso.");
+      void loadSavedDecks();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Erro ao gerar arquivo .apkg.");
     } finally {
@@ -94,29 +198,77 @@ export default function App() {
           <div className="title-row">
             <div>
               <p className="eyebrow">Magic Anki Deck Generator</p>
-              <h1>Criar deck Anki</h1>
+              <h1>{mode === "create" ? "Criar deck Anki" : "Atualizar deck Anki"}</h1>
             </div>
 
             <span className="status-pill">{preview?.cards.length || 0} cartas encontradas</span>
           </div>
 
-          <label>
-            Nome do deck
-            <input
-              value={deckName}
-              onChange={(event) => setDeckName(event.target.value)}
-              placeholder="Meu deck de estudos"
-            />
-          </label>
+          <div className="mode-switch" aria-label="Escolha do fluxo">
+            <button
+              type="button"
+              className={mode === "create" ? "active" : "secondary"}
+              onClick={() => selectMode("create")}
+            >
+              <Plus size={18} />
+              Criar novo deck
+            </button>
 
-          <label>
-            Descricao
-            <input
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Opcional"
-            />
-          </label>
+            <button
+              type="button"
+              className={mode === "update" ? "active" : "secondary"}
+              onClick={() => selectMode("update")}
+            >
+              <RefreshCcw size={18} />
+              Atualizar deck existente
+            </button>
+          </div>
+
+          {mode === "create" && (
+            <>
+              <label>
+                Nome do deck
+                <input
+                  value={deckName}
+                  onChange={(event) => setDeckName(event.target.value)}
+                  placeholder="Meu deck de estudos"
+                />
+              </label>
+
+              <label>
+                Descricao
+                <input
+                  value={description}
+                  onChange={(event) => setDescription(event.target.value)}
+                  placeholder="Opcional"
+                />
+              </label>
+            </>
+          )}
+
+          {mode === "update" && (
+            <label>
+              Deck salvo
+              <div className="select-row">
+                <select
+                  value={selectedDeckId}
+                  onChange={(event) => setSelectedDeckId(event.target.value)}
+                  disabled={loading !== null}
+                >
+                  {decks.length === 0 && <option value="">Nenhum deck salvo</option>}
+                  {decks.map((deck) => (
+                    <option value={deck.id} key={deck.id}>
+                      {deck.name}
+                    </option>
+                  ))}
+                </select>
+
+                <button type="button" className="icon-button secondary" onClick={loadSavedDecks} disabled={loading !== null}>
+                  {loading === "decks" ? <Loader2 className="spin" size={18} /> : <FolderOpen size={18} />}
+                </button>
+              </div>
+            </label>
+          )}
 
           <label>
             Lista de cartas
@@ -129,9 +281,13 @@ export default function App() {
               Buscar Cartas
             </button>
 
-            <button type="button" onClick={handleCreateAndGenerate} disabled={loading !== null || !canGenerate}>
-              {loading === "create" || loading === "generate" ? <Loader2 className="spin" size={18} /> : <Wand2 size={18} />}
-              Gerar Arquivo .apkg
+            <button type="button" onClick={handleSubmitAndGenerate} disabled={loading !== null || !canSubmit}>
+              {loading === "create" || loading === "update" || loading === "generate" ? (
+                <Loader2 className="spin" size={18} />
+              ) : (
+                <Wand2 size={18} />
+              )}
+              {mode === "create" ? "Criar e gerar .apkg" : "Atualizar e gerar .apkg"}
             </button>
           </div>
 
@@ -149,7 +305,18 @@ export default function App() {
             </a>
           )}
 
-          {createdDeck && <p className="muted">Deck criado: {createdDeck.name}</p>}
+          {currentDeck && <p className="muted">Deck ativo: {currentDeck.name}</p>}
+
+          {selectedDeck && mode === "update" && !currentDeck && <p className="muted">Atualizando: {selectedDeck.name}</p>}
+
+          {lastChanges && (
+            <div className="change-summary">
+              <span>Mantidas: {lastChanges.kept}</span>
+              <span>Banco: {lastChanges.addedFromDatabase}</span>
+              <span>Scryfall: {lastChanges.addedFromScryfall}</span>
+              <span>Removidas: {lastChanges.removed.length}</span>
+            </div>
+          )}
         </div>
 
         <div className="preview-panel">
@@ -176,6 +343,7 @@ export default function App() {
                         {item.quantity}x {item.card.name}
                       </strong>
                       <span>{item.card.typeLine || item.originalInputName}</span>
+                      <small>{item.resolutionSource === "database" ? "Banco local" : "Scryfall"}</small>
                     </div>
                   </article>
                 ))}
