@@ -16,6 +16,7 @@ import { previewCards, type PreviewCard, type PreviewError } from "./cardService
 export type DeckPreview = {
   cards: PreviewCard[];
   errors: PreviewError[];
+  summary?: DeckValidationSummary;
 };
 
 export type DeckUpdateChanges = {
@@ -29,21 +30,113 @@ export type DeckUpdateChanges = {
   }>;
 };
 
+export type DeckValidationSummary = {
+  total: number;
+  existingInDeck: number;
+  existingInDatabase: number;
+  newFromScryfall: number;
+  invalid: number;
+  removed: number;
+};
+
+export type DeckDetails = {
+  deck: Deck;
+  cardList: string;
+  preview: DeckPreview;
+};
+
 export async function previewDeck(cardList: string): Promise<DeckPreview> {
   const parsed = parseCardList(cardList);
-  return previewCards(parsed);
+  const preview = await previewCards(parsed);
+
+  return {
+    ...preview,
+    summary: {
+      total: preview.cards.length + preview.errors.length,
+      existingInDeck: 0,
+      existingInDatabase: preview.cards.filter((item) => item.resolutionSource === "database").length,
+      newFromScryfall: preview.cards.filter((item) => item.resolutionSource === "scryfall").length,
+      invalid: preview.errors.length,
+      removed: 0,
+    },
+  };
+}
+
+function previewFromDeck(deck: NonNullable<Awaited<ReturnType<typeof getDeckWithCards>>>): DeckPreview {
+  return {
+    cards: deck.deckCards.map((deckCard) => ({
+      quantity: deckCard.quantity,
+      inputOrder: deckCard.inputOrder ?? 0,
+      originalInputName: deckCard.originalInputName || deckCard.card.name,
+      card: deckCard.card as Card & { faces: CardFace[] },
+      resolutionSource: "database" as const,
+    })),
+    errors: [],
+    summary: {
+      total: deck.deckCards.length,
+      existingInDeck: deck.deckCards.length,
+      existingInDatabase: 0,
+      newFromScryfall: 0,
+      invalid: 0,
+      removed: 0,
+    },
+  };
+}
+
+function cardListFromDeck(deck: NonNullable<Awaited<ReturnType<typeof getDeckWithCards>>>) {
+  return deck.deckCards
+    .map((deckCard) => `${deckCard.quantity} ${deckCard.originalInputName || deckCard.card.name}`)
+    .join("\n");
+}
+
+function validationSummaryForDeck(
+  preview: DeckPreview,
+  existingDeck: NonNullable<Awaited<ReturnType<typeof getDeckWithCards>>>,
+): DeckValidationSummary {
+  const previousCardIds = new Set(existingDeck.deckCards.map((deckCard) => deckCard.cardId));
+  const nextCardIds = new Set(preview.cards.map((item) => item.card.id));
+
+  return {
+    total: preview.cards.length + preview.errors.length,
+    existingInDeck: preview.cards.filter((item) => previousCardIds.has(item.card.id)).length,
+    existingInDatabase: preview.cards.filter(
+      (item) => !previousCardIds.has(item.card.id) && item.resolutionSource === "database",
+    ).length,
+    newFromScryfall: preview.cards.filter((item) => item.resolutionSource === "scryfall").length,
+    invalid: preview.errors.length,
+    removed: existingDeck.deckCards.filter((deckCard) => !nextCardIds.has(deckCard.cardId)).length,
+  };
+}
+
+export async function previewDeckUpdate(input: { deckId: string; cardList: string }): Promise<DeckPreview> {
+  const existingDeck = await getDeckWithCards(input.deckId);
+
+  if (!existingDeck || !existingDeck.isActive) {
+    throw new Error("Deck nao encontrado.");
+  }
+
+  const preview = await previewDeck(input.cardList);
+
+  return {
+    ...preview,
+    summary: validationSummaryForDeck(preview, existingDeck),
+  };
 }
 
 export async function createDeck(input: {
   name: string;
   description?: string;
   cardList: string;
-}): Promise<{ deck: Deck; preview: { cards: PreviewCard[]; errors: PreviewError[] } }> {
+}): Promise<{ deck: Deck; preview: DeckPreview }> {
   const user = await getOrCreateDefaultUser();
   const preview = await previewDeck(input.cardList);
 
   if (preview.cards.length === 0) {
     throw new Error("Nenhuma carta valida foi encontrada para criar o deck.");
+  }
+
+  if (preview.errors.length > 0) {
+    throw new Error("Corrija as cartas invalidas antes de confirmar o deck.");
   }
 
   const ankiDeckId = stablePositiveInt(`deck:${user.email}:${input.name}:${Date.now()}`, 10);
@@ -117,6 +210,10 @@ export async function updateDeck(input: {
     throw new Error("Nenhuma carta valida foi encontrada para atualizar o deck.");
   }
 
+  if (preview.errors.length > 0) {
+    throw new Error("Corrija as cartas invalidas antes de salvar o deck.");
+  }
+
   const previousCardsById = new Map(
     existingDeck.deckCards.map((deckCard) => [
       deckCard.cardId,
@@ -161,6 +258,20 @@ export async function updateDeck(input: {
 
 export async function findDeck(deckId: string) {
   return getDeck(deckId);
+}
+
+export async function findDeckDetails(deckId: string): Promise<DeckDetails | null> {
+  const deck = await getDeckWithCards(deckId);
+
+  if (!deck || !deck.isActive) {
+    return null;
+  }
+
+  return {
+    deck,
+    cardList: cardListFromDeck(deck),
+    preview: previewFromDeck(deck),
+  };
 }
 
 export async function allDecks() {

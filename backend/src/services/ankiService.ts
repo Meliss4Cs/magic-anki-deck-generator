@@ -40,6 +40,14 @@ function mediaFilename(cardId: string, kind: string, url: string, faceIndex?: nu
   return `${cardId}${facePart}-${kind}${extensionFromUrl(url)}`.replace(/[^a-zA-Z0-9._-]/g, "-");
 }
 
+function hasExportableImage(card: CardWithFaces) {
+  if (card.faces.length > 0) {
+    return card.faces.every((face) => Boolean(face.imageLarge || face.imageNormal));
+  }
+
+  return Boolean(card.imageLarge || card.imageNormal);
+}
+
 async function downloadMedia(input: {
   cardId: string;
   cardFaceId?: string;
@@ -214,9 +222,22 @@ export async function generateApkg(deckId: string) {
     throw new Error("Deck nao encontrado.");
   }
 
+  if (!deck.isActive) {
+    throw new Error("Deck arquivado nao pode gerar arquivo .apkg.");
+  }
+
   const deckCards = await findCardsByDeck(deckId);
   if (deckCards.length === 0) {
     throw new Error("Deck sem cartas para exportar.");
+  }
+
+  const cardsWithoutImages = deckCards
+    .map((deckCard) => deckCard.card as CardWithFaces)
+    .filter((card) => !hasExportableImage(card))
+    .map((card) => card.name);
+
+  if (cardsWithoutImages.length > 0) {
+    throw new Error(`Deck possui cartas sem imagem suficiente para exportar: ${cardsWithoutImages.join(", ")}.`);
   }
 
   const deckVersion = await nextDeckVersion(deckId);

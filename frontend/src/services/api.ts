@@ -1,4 +1,11 @@
-import type { CreateDeckResponse, Deck, DeckPreviewResponse, GenerateResponse, UpdateDeckResponse } from "../types/api";
+import type {
+  CreateDeckResponse,
+  Deck,
+  DeckDetailsResponse,
+  DeckPreviewResponse,
+  GenerateResponse,
+  UpdateDeckResponse,
+} from "../types/api";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3333/api";
 
@@ -34,6 +41,13 @@ export function previewDeck(cardList: string) {
   });
 }
 
+export function previewDeckUpdate(deckId: string, cardList: string) {
+  return request<DeckPreviewResponse>(`/decks/${deckId}/preview`, {
+    method: "POST",
+    body: JSON.stringify({ cardList }),
+  });
+}
+
 export function createDeck(input: { name: string; description?: string; cardList: string }) {
   return request<CreateDeckResponse>("/decks", {
     method: "POST",
@@ -43,6 +57,10 @@ export function createDeck(input: { name: string; description?: string; cardList
 
 export function listDecks() {
   return request<Deck[]>("/decks");
+}
+
+export function getDeck(deckId: string) {
+  return request<DeckDetailsResponse>(`/decks/${deckId}`);
 }
 
 export function updateDeck(deckId: string, input: { cardList: string }) {

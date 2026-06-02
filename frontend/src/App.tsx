@@ -1,7 +1,28 @@
-import { AlertCircle, CheckCircle2, Download, FolderOpen, Loader2, Plus, RefreshCcw, Search, Wand2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  FolderOpen,
+  Loader2,
+  Plus,
+  RefreshCcw,
+  Save,
+  Search,
+  ShieldCheck,
+  Wand2,
+} from "lucide-react";
+import { useEffect, useMemo, useReducer } from "react";
 import { z } from "zod";
-import { absoluteDownloadUrl, createDeck, generateApkg, listDecks, previewDeck, updateDeck } from "./services/api";
+import {
+  absoluteDownloadUrl,
+  createDeck,
+  generateApkg,
+  getDeck,
+  listDecks,
+  previewDeck,
+  previewDeckUpdate,
+  updateDeck,
+} from "./services/api";
 import type { Deck, DeckPreviewResponse, UpdateDeckResponse } from "./types/api";
 import "./styles.css";
 
@@ -11,21 +32,94 @@ const SAMPLE_LIST = `4 Lightning Bolt
 1 Out of Time`;
 
 const deckFormSchema = z.object({
-  deckName: z.string().trim().min(1, "Informe o nome do deck antes de gerar o arquivo .apkg."),
+  deckName: z.string().trim().min(1, "Informe o nome do deck antes de confirmar."),
   description: z.string().trim().optional(),
-  cardList: z.string().trim().min(1, "Informe a lista de cartas antes de gerar o arquivo .apkg."),
+  cardList: z.string().trim().min(1, "Informe a lista de cartas antes de buscar."),
 });
 
 const deckUpdateSchema = z.object({
-  selectedDeckId: z.string().trim().min(1, "Selecione um deck salvo antes de atualizar."),
-  cardList: z.string().trim().min(1, "Informe a lista de cartas antes de atualizar o deck."),
+  selectedDeckId: z.string().trim().min(1, "Selecione um deck salvo antes de continuar."),
+  cardList: z.string().trim().min(1, "Informe a lista de cartas antes de buscar."),
 });
 
+type Mode = "create" | "update";
+type LoadingAction = "preview" | "confirm" | "save" | "generate" | "decks" | "details" | null;
+type Notice = { kind: "info" | "success" | "error"; text: string };
+
+type DeckFlowState = {
+  mode: Mode;
+  deckName: string;
+  description: string;
+  cardList: string;
+  originalListText: string;
+  validatedListText: string;
+  decks: Deck[];
+  selectedDeckId: string;
+  preview: DeckPreviewResponse | null;
+  currentDeck: Deck | null;
+  lastChanges: UpdateDeckResponse["changes"] | null;
+  downloadUrl: string;
+  loading: LoadingAction;
+  notice: Notice | null;
+  isDirty: boolean;
+  isValidated: boolean;
+  isConfirmed: boolean;
+  isSaved: boolean;
+};
+
+type Action =
+  | { type: "SET_MODE"; mode: Mode }
+  | { type: "START_NEW_DECK" }
+  | { type: "SET_DECK_NAME"; value: string }
+  | { type: "SET_DESCRIPTION"; value: string }
+  | { type: "SET_CARD_LIST"; value: string }
+  | { type: "SET_SELECTED_DECK"; deckId: string }
+  | { type: "LOAD_DECKS_START" }
+  | { type: "LOAD_DECKS_SUCCESS"; decks: Deck[] }
+  | { type: "LOAD_DETAILS_START" }
+  | { type: "LOAD_DETAILS_SUCCESS"; deck: Deck; cardList: string; preview: DeckPreviewResponse }
+  | { type: "ACTION_START"; loading: Exclude<LoadingAction, null> }
+  | { type: "PREVIEW_SUCCESS"; preview: DeckPreviewResponse }
+  | { type: "CONFIRM_CREATE_SUCCESS"; deck: Deck; preview: DeckPreviewResponse }
+  | { type: "SAVE_UPDATE_SUCCESS"; deck: Deck; preview: DeckPreviewResponse; changes: UpdateDeckResponse["changes"] }
+  | { type: "GENERATE_SUCCESS"; downloadUrl: string }
+  | { type: "ACTION_ERROR"; message: string }
+  | { type: "SET_NOTICE"; notice: Notice | null };
+
+const initialState: DeckFlowState = {
+  mode: "create",
+  deckName: "",
+  description: "",
+  cardList: SAMPLE_LIST,
+  originalListText: "",
+  validatedListText: "",
+  decks: [],
+  selectedDeckId: "",
+  preview: null,
+  currentDeck: null,
+  lastChanges: null,
+  downloadUrl: "",
+  loading: null,
+  notice: null,
+  isDirty: true,
+  isValidated: false,
+  isConfirmed: false,
+  isSaved: false,
+};
+
 function firstImage(card: DeckPreviewResponse["cards"][number]["card"]) {
-  return card.faces[0]?.imageArtCrop || card.imageArtCrop || card.imageNormal || card.faces[0]?.imageNormal;
+  return card.imageNormal || card.faces[0]?.imageNormal || card.imageLarge || card.faces[0]?.imageLarge || card.imageArtCrop || card.faces[0]?.imageArtCrop;
 }
 
-function changesMessage(changes?: UpdateDeckResponse["changes"]) {
+function hasValidationErrors(preview: DeckPreviewResponse | null) {
+  return Boolean(preview && preview.errors.length > 0);
+}
+
+function hasValidCards(preview: DeckPreviewResponse | null) {
+  return Boolean(preview && preview.cards.length > 0);
+}
+
+function changesMessage(changes?: UpdateDeckResponse["changes"] | null) {
   if (!changes) {
     return "";
   }
@@ -34,137 +128,364 @@ function changesMessage(changes?: UpdateDeckResponse["changes"]) {
   return `Mantidas: ${changes.kept}. Adicionadas: ${added}. Removidas: ${changes.removed.length}.`;
 }
 
+function reducer(state: DeckFlowState, action: Action): DeckFlowState {
+  switch (action.type) {
+    case "SET_MODE":
+      return {
+        ...initialState,
+        mode: action.mode,
+        cardList: action.mode === "create" ? SAMPLE_LIST : "",
+        decks: state.decks,
+      };
+
+    case "START_NEW_DECK":
+      return {
+        ...initialState,
+        decks: state.decks,
+        notice: { kind: "info", text: "Novo deck pronto para receber nome e lista de cartas." },
+      };
+
+    case "SET_DECK_NAME":
+      return {
+        ...state,
+        deckName: action.value,
+        downloadUrl: "",
+        notice: null,
+        isConfirmed: state.isSaved ? false : state.isConfirmed,
+      };
+
+    case "SET_DESCRIPTION":
+      return {
+        ...state,
+        description: action.value,
+        downloadUrl: "",
+        notice: null,
+        isConfirmed: state.isSaved ? false : state.isConfirmed,
+      };
+
+    case "SET_CARD_LIST": {
+      const returnedToSavedList = state.mode === "update" && action.value === state.originalListText;
+      const returnedToValidatedList = action.value === state.validatedListText && state.validatedListText.length > 0;
+
+      if (returnedToSavedList) {
+        return {
+          ...state,
+          cardList: action.value,
+          downloadUrl: "",
+          notice: null,
+          isDirty: false,
+          isValidated: true,
+          isConfirmed: true,
+          isSaved: true,
+        };
+      }
+
+      if (returnedToValidatedList) {
+        return {
+          ...state,
+          cardList: action.value,
+          downloadUrl: "",
+          notice: null,
+          currentDeck: state.mode === "create" ? null : state.currentDeck,
+          isDirty: state.mode === "update" ? action.value !== state.originalListText : false,
+          isValidated: true,
+          isConfirmed: false,
+          isSaved: state.mode === "update" && action.value === state.originalListText,
+        };
+      }
+
+      return {
+        ...state,
+        cardList: action.value,
+        downloadUrl: "",
+        notice: null,
+        currentDeck: state.mode === "create" ? null : state.currentDeck,
+        isDirty: true,
+        isValidated: returnedToValidatedList,
+        isConfirmed: false,
+        isSaved: state.mode === "update" ? state.isSaved : false,
+      };
+    }
+
+    case "SET_SELECTED_DECK":
+      return {
+        ...state,
+        selectedDeckId: action.deckId,
+        preview: null,
+        currentDeck: null,
+        cardList: "",
+        originalListText: "",
+        validatedListText: "",
+        lastChanges: null,
+        downloadUrl: "",
+        notice: null,
+        isDirty: false,
+        isValidated: false,
+        isConfirmed: false,
+        isSaved: false,
+      };
+
+    case "LOAD_DECKS_START":
+      return { ...state, loading: "decks" };
+
+    case "LOAD_DECKS_SUCCESS":
+      return {
+        ...state,
+        decks: action.decks,
+        selectedDeckId: state.selectedDeckId || action.decks[0]?.id || "",
+        loading: null,
+      };
+
+    case "LOAD_DETAILS_START":
+      return { ...state, loading: "details", notice: null };
+
+    case "LOAD_DETAILS_SUCCESS":
+      return {
+        ...state,
+        deckName: action.deck.name,
+        description: action.deck.description || "",
+        cardList: action.cardList,
+        originalListText: action.cardList,
+        validatedListText: action.cardList,
+        preview: action.preview,
+        currentDeck: action.deck,
+        lastChanges: null,
+        downloadUrl: "",
+        loading: null,
+        notice: { kind: "success", text: "Deck carregado com lista e previa de cartas." },
+        isDirty: false,
+        isValidated: true,
+        isConfirmed: true,
+        isSaved: true,
+      };
+
+    case "ACTION_START":
+      return { ...state, loading: action.loading, notice: null, downloadUrl: action.loading === "generate" ? state.downloadUrl : "" };
+
+    case "PREVIEW_SUCCESS": {
+      const valid = action.preview.cards.length > 0 && action.preview.errors.length === 0;
+
+      return {
+        ...state,
+        preview: action.preview,
+        validatedListText: state.cardList,
+        loading: null,
+        lastChanges: null,
+        downloadUrl: "",
+        notice: valid
+          ? { kind: "success", text: "Cartas validadas. Confira a previa antes de confirmar." }
+          : { kind: "error", text: "A validacao encontrou cartas com erro. Corrija a lista e busque novamente." },
+        isDirty: !valid || (state.mode === "update" && state.cardList !== state.originalListText),
+        isValidated: valid,
+        isConfirmed: false,
+        isSaved: state.mode === "update" && state.cardList === state.originalListText,
+      };
+    }
+
+    case "CONFIRM_CREATE_SUCCESS":
+      return {
+        ...state,
+        currentDeck: action.deck,
+        preview: action.preview,
+        originalListText: state.cardList,
+        validatedListText: state.cardList,
+        loading: null,
+        lastChanges: null,
+        downloadUrl: "",
+        notice: { kind: "success", text: "Deck confirmado e salvo. Agora o arquivo .apkg pode ser gerado." },
+        isDirty: false,
+        isValidated: true,
+        isConfirmed: true,
+        isSaved: true,
+      };
+
+    case "SAVE_UPDATE_SUCCESS":
+      return {
+        ...state,
+        currentDeck: action.deck,
+        preview: action.preview,
+        originalListText: state.cardList,
+        validatedListText: state.cardList,
+        loading: null,
+        lastChanges: action.changes,
+        downloadUrl: "",
+        notice: { kind: "success", text: `Deck salvo. ${changesMessage(action.changes)}` },
+        isDirty: false,
+        isValidated: true,
+        isConfirmed: true,
+        isSaved: true,
+      };
+
+    case "GENERATE_SUCCESS":
+      return {
+        ...state,
+        downloadUrl: action.downloadUrl,
+        loading: null,
+        notice: { kind: "success", text: "Arquivo .apkg gerado com sucesso." },
+      };
+
+    case "ACTION_ERROR":
+      return {
+        ...state,
+        loading: null,
+        notice: { kind: "error", text: action.message },
+      };
+
+    case "SET_NOTICE":
+      return { ...state, notice: action.notice };
+  }
+}
+
 export default function App() {
-  const [mode, setMode] = useState<"create" | "update">("create");
-  const [deckName, setDeckName] = useState("");
-  const [description, setDescription] = useState("");
-  const [cardList, setCardList] = useState(SAMPLE_LIST);
-  const [decks, setDecks] = useState<Deck[]>([]);
-  const [selectedDeckId, setSelectedDeckId] = useState("");
-  const [preview, setPreview] = useState<DeckPreviewResponse | null>(null);
-  const [currentDeck, setCurrentDeck] = useState<Deck | null>(null);
-  const [lastChanges, setLastChanges] = useState<UpdateDeckResponse["changes"] | null>(null);
-  const [downloadUrl, setDownloadUrl] = useState("");
-  const [loading, setLoading] = useState<"preview" | "create" | "update" | "generate" | "decks" | null>(null);
-  const [message, setMessage] = useState("");
+  const [state, dispatch] = useReducer(reducer, initialState);
 
   const selectedDeck = useMemo(
-    () => decks.find((deck) => deck.id === selectedDeckId) || null,
-    [decks, selectedDeckId],
+    () => state.decks.find((deck) => deck.id === state.selectedDeckId) || null,
+    [state.decks, state.selectedDeckId],
   );
-  const canSubmit = useMemo(() => {
-    if (!cardList.trim()) {
-      return false;
-    }
 
-    if (mode === "create") {
-      return true;
-    }
-
-    return Boolean(selectedDeckId);
-  }, [cardList, mode, selectedDeckId]);
+  const isBusy = state.loading !== null;
+  const validationErrors = state.preview?.errors || [];
+  const canValidateCards =
+    !isBusy &&
+    Boolean(state.cardList.trim()) &&
+    (state.mode === "create" ? Boolean(state.deckName.trim()) : Boolean(state.selectedDeckId));
+  const canConfirmDeck =
+    state.mode === "create" &&
+    !isBusy &&
+    Boolean(state.deckName.trim()) &&
+    Boolean(state.cardList.trim()) &&
+    state.isValidated &&
+    !state.isDirty &&
+    !hasValidationErrors(state.preview) &&
+    hasValidCards(state.preview) &&
+    !state.isSaved;
+  const canSaveDeck =
+    state.mode === "update" &&
+    !isBusy &&
+    Boolean(state.selectedDeckId) &&
+    state.isValidated &&
+    state.isDirty &&
+    !hasValidationErrors(state.preview) &&
+    hasValidCards(state.preview);
+  const canGenerateApkg =
+    !isBusy &&
+    Boolean(state.currentDeck?.id) &&
+    state.isSaved &&
+    state.isConfirmed &&
+    state.isValidated &&
+    !state.isDirty &&
+    !hasValidationErrors(state.preview);
 
   async function loadSavedDecks() {
-    setLoading("decks");
+    dispatch({ type: "LOAD_DECKS_START" });
 
     try {
-      const result = await listDecks();
-      setDecks(result);
+      const decks = await listDecks();
+      dispatch({ type: "LOAD_DECKS_SUCCESS", decks });
 
-      if (!selectedDeckId && result[0]) {
-        setSelectedDeckId(result[0].id);
+      if (decks.length === 0) {
+        dispatch({ type: "SET_NOTICE", notice: { kind: "info", text: "Nenhum deck salvo encontrado." } });
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Erro ao carregar decks salvos.");
-    } finally {
-      setLoading(null);
+      dispatch({
+        type: "ACTION_ERROR",
+        message: error instanceof Error ? error.message : "Falha ao carregar decks salvos.",
+      });
+    }
+  }
+
+  async function loadDeckDetails(deckId: string) {
+    dispatch({ type: "LOAD_DETAILS_START" });
+
+    try {
+      const details = await getDeck(deckId);
+      dispatch({
+        type: "LOAD_DETAILS_SUCCESS",
+        deck: details.deck,
+        cardList: details.cardList,
+        preview: details.preview,
+      });
+    } catch (error) {
+      dispatch({
+        type: "ACTION_ERROR",
+        message: error instanceof Error ? error.message : "Falha ao carregar cartas do deck.",
+      });
     }
   }
 
   useEffect(() => {
-    if (mode === "update") {
+    if (state.mode === "update") {
       void loadSavedDecks();
     }
-  }, [mode]);
+  }, [state.mode]);
 
-  function selectMode(nextMode: "create" | "update") {
-    setMode(nextMode);
-    setMessage("");
-    setDownloadUrl("");
-    setCurrentDeck(null);
-    setLastChanges(null);
+  useEffect(() => {
+    if (state.mode === "update" && state.selectedDeckId) {
+      void loadDeckDetails(state.selectedDeckId);
+    }
+  }, [state.mode, state.selectedDeckId]);
+
+  function selectMode(nextMode: Mode) {
+    dispatch({ type: "SET_MODE", mode: nextMode });
   }
 
   async function handlePreview() {
-    setMessage("");
-    setDownloadUrl("");
-    setLoading("preview");
+    const validation =
+      state.mode === "create"
+        ? deckFormSchema.safeParse({
+            deckName: state.deckName,
+            description: state.description,
+            cardList: state.cardList,
+          })
+        : deckUpdateSchema.safeParse({
+            selectedDeckId: state.selectedDeckId,
+            cardList: state.cardList,
+          });
+
+    if (!validation.success) {
+      dispatch({ type: "SET_NOTICE", notice: { kind: "error", text: validation.error.issues[0]?.message || "Verifique os dados." } });
+      return;
+    }
+
+    dispatch({ type: "ACTION_START", loading: "preview" });
 
     try {
-      const result = await previewDeck(cardList);
-      setPreview(result);
-      setCurrentDeck(null);
-      setLastChanges(null);
+      const result =
+        state.mode === "create"
+          ? await previewDeck(state.cardList)
+          : await previewDeckUpdate(state.selectedDeckId, state.cardList);
+
+      dispatch({ type: "PREVIEW_SUCCESS", preview: result });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Erro ao buscar cartas.");
-    } finally {
-      setLoading(null);
+      dispatch({
+        type: "ACTION_ERROR",
+        message: error instanceof Error ? error.message : "Falha ao validar lista de cartas.",
+      });
     }
   }
 
-  async function handleSubmitAndGenerate() {
-    if (mode === "update") {
-      const validation = deckUpdateSchema.safeParse({
-        selectedDeckId,
-        cardList,
-      });
-
-      if (!validation.success) {
-        setMessage(validation.error.issues[0]?.message || "Verifique os dados do formulário.");
-        return;
-      }
-
-      setMessage("");
-      setDownloadUrl("");
-      setLoading("update");
-
-      try {
-        const updated = await updateDeck(validation.data.selectedDeckId, {
-          cardList: validation.data.cardList,
-        });
-
-        setCurrentDeck(updated.deck);
-        setPreview(updated.preview);
-        setLastChanges(updated.changes);
-        setLoading("generate");
-
-        const generated = await generateApkg(updated.deck.id);
-
-        setDownloadUrl(absoluteDownloadUrl(generated.downloadUrl));
-        setMessage(`Deck atualizado e arquivo .apkg gerado. ${changesMessage(updated.changes)}`);
-      } catch (error) {
-        setMessage(error instanceof Error ? error.message : "Erro ao atualizar deck.");
-      } finally {
-        setLoading(null);
-      }
-
-      return;
-    }
-
+  async function handleConfirmDeck() {
     const validation = deckFormSchema.safeParse({
-      deckName,
-      description,
-      cardList,
+      deckName: state.deckName,
+      description: state.description,
+      cardList: state.cardList,
     });
 
     if (!validation.success) {
-      setMessage(validation.error.issues[0]?.message || "Verifique os dados do formulário.");
+      dispatch({ type: "SET_NOTICE", notice: { kind: "error", text: validation.error.issues[0]?.message || "Verifique os dados." } });
       return;
     }
 
-    setMessage("");
-    setDownloadUrl("");
-    setLoading("create");
+    if (!canConfirmDeck) {
+      dispatch({
+        type: "SET_NOTICE",
+        notice: { kind: "error", text: "Confirme apenas depois de buscar cartas e resolver todos os erros de validacao." },
+      });
+      return;
+    }
+
+    dispatch({ type: "ACTION_START", loading: "confirm" });
 
     try {
       const created = await createDeck({
@@ -173,23 +494,89 @@ export default function App() {
         cardList: validation.data.cardList,
       });
 
-      setCurrentDeck(created.deck);
-      setPreview(created.preview);
-      setLastChanges(null);
-
-      setLoading("generate");
-
-      const generated = await generateApkg(created.deck.id);
-
-      setDownloadUrl(absoluteDownloadUrl(generated.downloadUrl));
-      setMessage("Arquivo .apkg gerado com sucesso.");
+      dispatch({ type: "CONFIRM_CREATE_SUCCESS", deck: created.deck, preview: created.preview });
       void loadSavedDecks();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Erro ao gerar arquivo .apkg.");
-    } finally {
-      setLoading(null);
+      dispatch({
+        type: "ACTION_ERROR",
+        message: error instanceof Error ? error.message : "Falha ao confirmar deck.",
+      });
     }
   }
+
+  async function handleSaveDeck() {
+    const validation = deckUpdateSchema.safeParse({
+      selectedDeckId: state.selectedDeckId,
+      cardList: state.cardList,
+    });
+
+    if (!validation.success) {
+      dispatch({ type: "SET_NOTICE", notice: { kind: "error", text: validation.error.issues[0]?.message || "Verifique os dados." } });
+      return;
+    }
+
+    if (!canSaveDeck) {
+      dispatch({
+        type: "SET_NOTICE",
+        notice: { kind: "error", text: "Salve apenas depois de buscar cartas para a lista alterada." },
+      });
+      return;
+    }
+
+    dispatch({ type: "ACTION_START", loading: "save" });
+
+    try {
+      const updated = await updateDeck(validation.data.selectedDeckId, {
+        cardList: validation.data.cardList,
+      });
+
+      dispatch({
+        type: "SAVE_UPDATE_SUCCESS",
+        deck: updated.deck,
+        preview: updated.preview,
+        changes: updated.changes,
+      });
+      void loadSavedDecks();
+    } catch (error) {
+      dispatch({
+        type: "ACTION_ERROR",
+        message: error instanceof Error ? error.message : "Falha ao salvar atualizacao do deck.",
+      });
+    }
+  }
+
+  async function handleGenerateApkg() {
+    if (!canGenerateApkg || !state.currentDeck) {
+      dispatch({
+        type: "SET_NOTICE",
+        notice: {
+          kind: "error",
+          text: "Gere o .apkg somente depois que o deck estiver salvo, confirmado e sem alteracoes pendentes.",
+        },
+      });
+      return;
+    }
+
+    dispatch({ type: "ACTION_START", loading: "generate" });
+
+    try {
+      const generated = await generateApkg(state.currentDeck.id);
+      dispatch({ type: "GENERATE_SUCCESS", downloadUrl: absoluteDownloadUrl(generated.downloadUrl) });
+    } catch (error) {
+      dispatch({
+        type: "ACTION_ERROR",
+        message: error instanceof Error ? error.message : "Falha ao gerar arquivo .apkg.",
+      });
+    }
+  }
+
+  const statusText = state.isDirty
+    ? "Alteracoes pendentes"
+    : state.isSaved && state.isConfirmed
+      ? "Deck pronto"
+      : state.isValidated
+        ? "Validado"
+        : "Aguardando validacao";
 
   return (
     <main className="app-shell">
@@ -198,73 +585,77 @@ export default function App() {
           <div className="title-row">
             <div>
               <p className="eyebrow">Magic Anki Deck Generator</p>
-              <h1>{mode === "create" ? "Criar deck Anki" : "Atualizar deck Anki"}</h1>
+              <h1>{state.mode === "create" ? "Criar deck Anki" : "Atualizar deck Anki"}</h1>
             </div>
 
-            <span className="status-pill">{preview?.cards.length || 0} cartas encontradas</span>
+            <span className="status-pill">{statusText}</span>
           </div>
 
           <div className="mode-switch" aria-label="Escolha do fluxo">
             <button
               type="button"
-              className={mode === "create" ? "active" : "secondary"}
+              className={state.mode === "create" ? "active" : "secondary"}
               onClick={() => selectMode("create")}
+              disabled={isBusy}
             >
               <Plus size={18} />
-              Criar novo deck
+              Novo deck
             </button>
 
             <button
               type="button"
-              className={mode === "update" ? "active" : "secondary"}
+              className={state.mode === "update" ? "active" : "secondary"}
               onClick={() => selectMode("update")}
+              disabled={isBusy}
             >
               <RefreshCcw size={18} />
-              Atualizar deck existente
+              Atualizar deck
             </button>
           </div>
 
-          {mode === "create" && (
+          {state.mode === "create" && (
             <>
               <label>
                 Nome do deck
                 <input
-                  value={deckName}
-                  onChange={(event) => setDeckName(event.target.value)}
+                  value={state.deckName}
+                  onChange={(event) => dispatch({ type: "SET_DECK_NAME", value: event.target.value })}
                   placeholder="Meu deck de estudos"
+                  disabled={isBusy || state.isSaved}
                 />
               </label>
 
               <label>
                 Descricao
                 <input
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
+                  value={state.description}
+                  onChange={(event) => dispatch({ type: "SET_DESCRIPTION", value: event.target.value })}
                   placeholder="Opcional"
+                  disabled={isBusy || state.isSaved}
                 />
               </label>
             </>
           )}
 
-          {mode === "update" && (
+          {state.mode === "update" && (
             <label>
               Deck salvo
               <div className="select-row">
                 <select
-                  value={selectedDeckId}
-                  onChange={(event) => setSelectedDeckId(event.target.value)}
-                  disabled={loading !== null}
+                  value={state.selectedDeckId}
+                  onChange={(event) => dispatch({ type: "SET_SELECTED_DECK", deckId: event.target.value })}
+                  disabled={isBusy}
                 >
-                  {decks.length === 0 && <option value="">Nenhum deck salvo</option>}
-                  {decks.map((deck) => (
+                  {state.decks.length === 0 && <option value="">Nenhum deck salvo</option>}
+                  {state.decks.map((deck) => (
                     <option value={deck.id} key={deck.id}>
                       {deck.name}
                     </option>
                   ))}
                 </select>
 
-                <button type="button" className="icon-button secondary" onClick={loadSavedDecks} disabled={loading !== null}>
-                  {loading === "decks" ? <Loader2 className="spin" size={18} /> : <FolderOpen size={18} />}
+                <button type="button" className="icon-button secondary" onClick={loadSavedDecks} disabled={isBusy}>
+                  {state.loading === "decks" ? <Loader2 className="spin" size={18} /> : <FolderOpen size={18} />}
                 </button>
               </div>
             </label>
@@ -272,49 +663,86 @@ export default function App() {
 
           <label>
             Lista de cartas
-            <textarea value={cardList} onChange={(event) => setCardList(event.target.value)} rows={12} />
+            <textarea
+              value={state.cardList}
+              onChange={(event) => dispatch({ type: "SET_CARD_LIST", value: event.target.value })}
+              rows={12}
+              disabled={isBusy || state.loading === "details" || (state.mode === "create" && state.isSaved)}
+            />
           </label>
 
           <div className="actions">
-            <button type="button" className="secondary" onClick={handlePreview} disabled={loading !== null || !cardList.trim()}>
-              {loading === "preview" ? <Loader2 className="spin" size={18} /> : <Search size={18} />}
-              Buscar Cartas
+            {state.mode === "create" && (
+              <button type="button" className="secondary" onClick={() => dispatch({ type: "START_NEW_DECK" })} disabled={isBusy}>
+                <Plus size={18} />
+                Criar deck
+              </button>
+            )}
+
+            <button type="button" className="secondary" onClick={handlePreview} disabled={!canValidateCards}>
+              {state.loading === "preview" ? <Loader2 className="spin" size={18} /> : <Search size={18} />}
+              Buscar cartas
             </button>
 
-            <button type="button" onClick={handleSubmitAndGenerate} disabled={loading !== null || !canSubmit}>
-              {loading === "create" || loading === "update" || loading === "generate" ? (
-                <Loader2 className="spin" size={18} />
-              ) : (
-                <Wand2 size={18} />
-              )}
-              {mode === "create" ? "Criar e gerar .apkg" : "Atualizar e gerar .apkg"}
+            {state.mode === "create" ? (
+              <button type="button" onClick={handleConfirmDeck} disabled={!canConfirmDeck}>
+                {state.loading === "confirm" ? <Loader2 className="spin" size={18} /> : <ShieldCheck size={18} />}
+                Confirmar deck
+              </button>
+            ) : (
+              <button type="button" onClick={handleSaveDeck} disabled={!canSaveDeck}>
+                {state.loading === "save" ? <Loader2 className="spin" size={18} /> : <Save size={18} />}
+                Salvar deck
+              </button>
+            )}
+
+            <button type="button" onClick={handleGenerateApkg} disabled={!canGenerateApkg}>
+              {state.loading === "generate" ? <Loader2 className="spin" size={18} /> : <Wand2 size={18} />}
+              Gerar arquivo .apkg
             </button>
           </div>
 
-          {message && (
-            <div className={downloadUrl ? "notice success" : "notice"}>
-              {downloadUrl ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
-              {message}
+          {state.notice && (
+            <div className={`notice ${state.notice.kind}`}>
+              {state.notice.kind === "success" ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
+              {state.notice.text}
             </div>
           )}
 
-          {downloadUrl && (
-            <a className="download-button" href={downloadUrl}>
+          {!canGenerateApkg && (
+            <p className="muted">
+              Para gerar o .apkg, o deck precisa estar salvo, confirmado, validado e sem alteracoes pendentes.
+            </p>
+          )}
+
+          {state.downloadUrl && (
+            <a className="download-button" href={state.downloadUrl}>
               <Download size={18} />
               Baixar arquivo .apkg
             </a>
           )}
 
-          {currentDeck && <p className="muted">Deck ativo: {currentDeck.name}</p>}
+          {state.currentDeck && <p className="muted">Deck ativo: {state.currentDeck.name}</p>}
 
-          {selectedDeck && mode === "update" && !currentDeck && <p className="muted">Atualizando: {selectedDeck.name}</p>}
+          {selectedDeck && state.mode === "update" && !state.currentDeck && <p className="muted">Atualizando: {selectedDeck.name}</p>}
 
-          {lastChanges && (
+          {state.preview?.summary && (
             <div className="change-summary">
-              <span>Mantidas: {lastChanges.kept}</span>
-              <span>Banco: {lastChanges.addedFromDatabase}</span>
-              <span>Scryfall: {lastChanges.addedFromScryfall}</span>
-              <span>Removidas: {lastChanges.removed.length}</span>
+              <span>Total: {state.preview.summary.total}</span>
+              <span>No deck: {state.preview.summary.existingInDeck}</span>
+              <span>Banco: {state.preview.summary.existingInDatabase}</span>
+              <span>Scryfall: {state.preview.summary.newFromScryfall}</span>
+              <span>Invalidas: {state.preview.summary.invalid}</span>
+              <span>Removidas: {state.preview.summary.removed}</span>
+            </div>
+          )}
+
+          {state.lastChanges && (
+            <div className="change-summary">
+              <span>Mantidas: {state.lastChanges.kept}</span>
+              <span>Banco: {state.lastChanges.addedFromDatabase}</span>
+              <span>Scryfall: {state.lastChanges.addedFromScryfall}</span>
+              <span>Removidas: {state.lastChanges.removed.length}</span>
             </div>
           )}
         </div>
@@ -322,15 +750,16 @@ export default function App() {
         <div className="preview-panel">
           <div className="panel-header">
             <h2>Previa das cartas</h2>
-            {loading === "generate" && <span>Gerando pacote...</span>}
+            {state.loading === "generate" && <span>Gerando pacote...</span>}
+            {state.loading === "details" && <span>Carregando deck...</span>}
           </div>
 
-          {!preview && <p className="empty-state">Busque as cartas para ver a previa antes de gerar o arquivo.</p>}
+          {!state.preview && <p className="empty-state">Busque as cartas ou selecione um deck salvo para ver a previa.</p>}
 
-          {preview && (
+          {state.preview && (
             <>
               <div className="card-grid">
-                {preview.cards.map((item) => (
+                {state.preview.cards.map((item) => (
                   <article className="card-row" key={`${item.card.id}-${item.inputOrder}`}>
                     {firstImage(item.card) ? (
                       <img src={firstImage(item.card)} alt={item.card.name} />
@@ -349,11 +778,11 @@ export default function App() {
                 ))}
               </div>
 
-              {preview.errors.length > 0 && (
+              {validationErrors.length > 0 && (
                 <div className="errors">
                   <h3>Cartas com erro</h3>
 
-                  {preview.errors.map((error) => (
+                  {validationErrors.map((error) => (
                     <p key={`${error.inputOrder}-${error.name}`}>{error.message}</p>
                   ))}
                 </div>

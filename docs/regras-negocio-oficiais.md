@@ -101,7 +101,7 @@ Na atualizacao, a nova lista importada passa a ser a composicao vigente do deck.
 
 O sistema deve comparar:
 
-- Cartas atualmente vinculadas ao deck;
+- Cartas atualmente vinculadas ao deck;F
 - Cartas resolvidas a partir da nova lista.
 
 ### 5.3. Classificacao das cartas

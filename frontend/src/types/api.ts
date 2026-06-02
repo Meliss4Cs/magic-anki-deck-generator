@@ -38,6 +38,14 @@ export type PreviewError = {
 export type DeckPreviewResponse = {
   cards: PreviewCard[];
   errors: PreviewError[];
+  summary?: {
+    total: number;
+    existingInDeck: number;
+    existingInDatabase: number;
+    newFromScryfall: number;
+    invalid: number;
+    removed: number;
+  };
 };
 
 export type Deck = {
@@ -50,6 +58,12 @@ export type Deck = {
 
 export type CreateDeckResponse = {
   deck: Deck;
+  preview: DeckPreviewResponse;
+};
+
+export type DeckDetailsResponse = {
+  deck: Deck;
+  cardList: string;
   preview: DeckPreviewResponse;
 };
 

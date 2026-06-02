@@ -54,6 +54,15 @@ textarea {
   gap: 12px;
 }
 
+.actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.actions button {
+  flex: 1 1 190px;
+}
+
 .title-row {
   margin-bottom: 22px;
 }
@@ -207,6 +216,12 @@ button:disabled {
   background: #e7f4ef;
 }
 
+.notice.info {
+  border-color: #ccd8e6;
+  color: #27415f;
+  background: #edf4ff;
+}
+
 .download-button {
   margin-top: 14px;
   width: 100%;
@@ -250,10 +265,10 @@ button:disabled {
 
 .card-row {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
+  grid-template-columns: 96px minmax(0, 1fr);
   gap: 12px;
-  align-items: center;
-  min-height: 86px;
+  align-items: start;
+  min-height: 150px;
   border: 1px solid #e0e8e4;
   border-radius: 8px;
   padding: 10px;
@@ -262,10 +277,10 @@ button:disabled {
 
 .card-row img,
 .image-placeholder {
-  width: 64px;
-  height: 64px;
+  width: 96px;
+  height: 134px;
   border-radius: 6px;
-  object-fit: cover;
+  object-fit: contain;
   background: #dfe8e4;
 }
 

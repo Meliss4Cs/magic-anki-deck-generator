@@ -30,8 +30,15 @@ export async function getDeckWithCards(deckId: string) {
     where: { id: deckId },
     include: {
       deckCards: {
+        orderBy: { inputOrder: "asc" },
         include: {
-          card: true,
+          card: {
+            include: {
+              faces: {
+                orderBy: { faceIndex: "asc" },
+              },
+            },
+          },
         },
       },
     },
