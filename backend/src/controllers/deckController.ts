@@ -2,8 +2,8 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import {
   allDecks,
-  archiveDeck,
   createDeck,
+  deleteDeck,
   findDeckDetails,
   previewDeck,
   previewDeckUpdate,
@@ -99,7 +99,7 @@ export async function getDeckController(req: Request, res: Response) {
 }
 
 export async function deleteDeckController(req: Request, res: Response) {
-  const deck = await archiveDeck(String(req.params.deckId));
+  const deck = await deleteDeck(String(req.params.deckId));
   return res.json(toPublicDeck(deck));
 }
 

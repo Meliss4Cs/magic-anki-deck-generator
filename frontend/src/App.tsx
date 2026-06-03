@@ -1,6 +1,8 @@
 import {
   AlertCircle,
   CheckCircle2,
+  Cloud,
+  Database,
   Download,
   FolderOpen,
   Loader2,
@@ -8,7 +10,7 @@ import {
   RefreshCcw,
   Save,
   Search,
-  ShieldCheck,
+  Trash2,
   Wand2,
 } from "lucide-react";
 import { useEffect, useMemo, useReducer } from "react";
@@ -16,6 +18,7 @@ import { z } from "zod";
 import {
   absoluteDownloadUrl,
   createDeck,
+  deleteDeck,
   generateApkg,
   getDeck,
   listDecks,
@@ -32,7 +35,7 @@ const SAMPLE_LIST = `4 Lightning Bolt
 1 Out of Time`;
 
 const deckFormSchema = z.object({
-  deckName: z.string().trim().min(1, "Informe o nome do deck antes de confirmar."),
+  deckName: z.string().trim().min(1, "Informe o nome do deck antes de criar."),
   description: z.string().trim().optional(),
   cardList: z.string().trim().min(1, "Informe a lista de cartas antes de buscar."),
 });
@@ -43,7 +46,7 @@ const deckUpdateSchema = z.object({
 });
 
 type Mode = "create" | "update";
-type LoadingAction = "preview" | "confirm" | "save" | "generate" | "decks" | "details" | null;
+type LoadingAction = "preview" | "create" | "save" | "generate" | "delete" | "decks" | "details" | null;
 type Notice = { kind: "info" | "success" | "error"; text: string };
 
 type DeckFlowState = {
@@ -69,7 +72,6 @@ type DeckFlowState = {
 
 type Action =
   | { type: "SET_MODE"; mode: Mode }
-  | { type: "START_NEW_DECK" }
   | { type: "SET_DECK_NAME"; value: string }
   | { type: "SET_DESCRIPTION"; value: string }
   | { type: "SET_CARD_LIST"; value: string }
@@ -80,9 +82,10 @@ type Action =
   | { type: "LOAD_DETAILS_SUCCESS"; deck: Deck; cardList: string; preview: DeckPreviewResponse }
   | { type: "ACTION_START"; loading: Exclude<LoadingAction, null> }
   | { type: "PREVIEW_SUCCESS"; preview: DeckPreviewResponse }
-  | { type: "CONFIRM_CREATE_SUCCESS"; deck: Deck; preview: DeckPreviewResponse }
+  | { type: "CREATE_DECK_SUCCESS"; deck: Deck; preview: DeckPreviewResponse }
   | { type: "SAVE_UPDATE_SUCCESS"; deck: Deck; preview: DeckPreviewResponse; changes: UpdateDeckResponse["changes"] }
   | { type: "GENERATE_SUCCESS"; downloadUrl: string }
+  | { type: "DELETE_DECK_SUCCESS"; deckId: string }
   | { type: "ACTION_ERROR"; message: string }
   | { type: "SET_NOTICE"; notice: Notice | null };
 
@@ -90,7 +93,7 @@ const initialState: DeckFlowState = {
   mode: "create",
   deckName: "",
   description: "",
-  cardList: SAMPLE_LIST,
+  cardList: "",
   originalListText: "",
   validatedListText: "",
   decks: [],
@@ -134,15 +137,7 @@ function reducer(state: DeckFlowState, action: Action): DeckFlowState {
       return {
         ...initialState,
         mode: action.mode,
-        cardList: action.mode === "create" ? SAMPLE_LIST : "",
         decks: state.decks,
-      };
-
-    case "START_NEW_DECK":
-      return {
-        ...initialState,
-        decks: state.decks,
-        notice: { kind: "info", text: "Novo deck pronto para receber nome e lista de cartas." },
       };
 
     case "SET_DECK_NAME":
@@ -273,7 +268,7 @@ function reducer(state: DeckFlowState, action: Action): DeckFlowState {
         lastChanges: null,
         downloadUrl: "",
         notice: valid
-          ? { kind: "success", text: "Cartas validadas. Confira a previa antes de confirmar." }
+          ? { kind: "success", text: state.mode === "create" ? "Cartas validadas. Agora voce pode criar o deck." : "Cartas validadas. Agora voce pode salvar o deck." }
           : { kind: "error", text: "A validacao encontrou cartas com erro. Corrija a lista e busque novamente." },
         isDirty: !valid || (state.mode === "update" && state.cardList !== state.originalListText),
         isValidated: valid,
@@ -282,9 +277,14 @@ function reducer(state: DeckFlowState, action: Action): DeckFlowState {
       };
     }
 
-    case "CONFIRM_CREATE_SUCCESS":
+    case "CREATE_DECK_SUCCESS":
       return {
         ...state,
+        mode: "update",
+        selectedDeckId: action.deck.id,
+        decks: [action.deck, ...state.decks.filter((deck) => deck.id !== action.deck.id)],
+        deckName: action.deck.name,
+        description: action.deck.description || "",
         currentDeck: action.deck,
         preview: action.preview,
         originalListText: state.cardList,
@@ -292,7 +292,7 @@ function reducer(state: DeckFlowState, action: Action): DeckFlowState {
         loading: null,
         lastChanges: null,
         downloadUrl: "",
-        notice: { kind: "success", text: "Deck confirmado e salvo. Agora o arquivo .apkg pode ser gerado." },
+        notice: { kind: "success", text: "Deck criado e selecionado para atualizacao." },
         isDirty: false,
         isValidated: true,
         isConfirmed: true,
@@ -324,6 +324,19 @@ function reducer(state: DeckFlowState, action: Action): DeckFlowState {
         notice: { kind: "success", text: "Arquivo .apkg gerado com sucesso." },
       };
 
+    case "DELETE_DECK_SUCCESS": {
+      const decks = state.decks.filter((deck) => deck.id !== action.deckId);
+
+      return {
+        ...initialState,
+        mode: "update",
+        decks,
+        selectedDeckId: decks[0]?.id || "",
+        loading: null,
+        notice: { kind: "success", text: "Deck excluido. As cartas permanecem no banco." },
+      };
+    }
+
     case "ACTION_ERROR":
       return {
         ...state,
@@ -350,7 +363,7 @@ export default function App() {
     !isBusy &&
     Boolean(state.cardList.trim()) &&
     (state.mode === "create" ? Boolean(state.deckName.trim()) : Boolean(state.selectedDeckId));
-  const canConfirmDeck =
+  const canCreateDeck =
     state.mode === "create" &&
     !isBusy &&
     Boolean(state.deckName.trim()) &&
@@ -376,6 +389,7 @@ export default function App() {
     state.isValidated &&
     !state.isDirty &&
     !hasValidationErrors(state.preview);
+  const canDeleteDeck = state.mode === "update" && !isBusy && Boolean(state.selectedDeckId);
 
   async function loadSavedDecks() {
     dispatch({ type: "LOAD_DECKS_START" });
@@ -465,7 +479,7 @@ export default function App() {
     }
   }
 
-  async function handleConfirmDeck() {
+  async function handleCreateDeck() {
     const validation = deckFormSchema.safeParse({
       deckName: state.deckName,
       description: state.description,
@@ -477,15 +491,15 @@ export default function App() {
       return;
     }
 
-    if (!canConfirmDeck) {
+    if (!canCreateDeck) {
       dispatch({
         type: "SET_NOTICE",
-        notice: { kind: "error", text: "Confirme apenas depois de buscar cartas e resolver todos os erros de validacao." },
+        notice: { kind: "error", text: "Crie o deck apenas depois de buscar cartas e resolver todos os erros de validacao." },
       });
       return;
     }
 
-    dispatch({ type: "ACTION_START", loading: "confirm" });
+    dispatch({ type: "ACTION_START", loading: "create" });
 
     try {
       const created = await createDeck({
@@ -494,12 +508,11 @@ export default function App() {
         cardList: validation.data.cardList,
       });
 
-      dispatch({ type: "CONFIRM_CREATE_SUCCESS", deck: created.deck, preview: created.preview });
-      void loadSavedDecks();
+      dispatch({ type: "CREATE_DECK_SUCCESS", deck: created.deck, preview: created.preview });
     } catch (error) {
       dispatch({
         type: "ACTION_ERROR",
-        message: error instanceof Error ? error.message : "Falha ao confirmar deck.",
+        message: error instanceof Error ? error.message : "Falha ao criar deck.",
       });
     }
   }
@@ -566,6 +579,35 @@ export default function App() {
       dispatch({
         type: "ACTION_ERROR",
         message: error instanceof Error ? error.message : "Falha ao gerar arquivo .apkg.",
+      });
+    }
+  }
+
+  async function handleDeleteDeck() {
+    if (!canDeleteDeck) {
+      dispatch({
+        type: "SET_NOTICE",
+        notice: { kind: "error", text: "Selecione um deck salvo antes de excluir." },
+      });
+      return;
+    }
+
+    const deckName = state.currentDeck?.name || selectedDeck?.name || "este deck";
+    const confirmed = window.confirm(`Excluir "${deckName}"? As cartas continuarao salvas no banco.`);
+
+    if (!confirmed) {
+      return;
+    }
+
+    dispatch({ type: "ACTION_START", loading: "delete" });
+
+    try {
+      await deleteDeck(state.selectedDeckId);
+      dispatch({ type: "DELETE_DECK_SUCCESS", deckId: state.selectedDeckId });
+    } catch (error) {
+      dispatch({
+        type: "ACTION_ERROR",
+        message: error instanceof Error ? error.message : "Falha ao excluir deck.",
       });
     }
   }
@@ -666,40 +708,41 @@ export default function App() {
             <textarea
               value={state.cardList}
               onChange={(event) => dispatch({ type: "SET_CARD_LIST", value: event.target.value })}
+              placeholder={SAMPLE_LIST}
               rows={12}
               disabled={isBusy || state.loading === "details" || (state.mode === "create" && state.isSaved)}
             />
           </label>
 
           <div className="actions">
-            {state.mode === "create" && (
-              <button type="button" className="secondary" onClick={() => dispatch({ type: "START_NEW_DECK" })} disabled={isBusy}>
-                <Plus size={18} />
-                Criar deck
-              </button>
-            )}
-
             <button type="button" className="secondary" onClick={handlePreview} disabled={!canValidateCards}>
               {state.loading === "preview" ? <Loader2 className="spin" size={18} /> : <Search size={18} />}
               Buscar cartas
             </button>
 
             {state.mode === "create" ? (
-              <button type="button" onClick={handleConfirmDeck} disabled={!canConfirmDeck}>
-                {state.loading === "confirm" ? <Loader2 className="spin" size={18} /> : <ShieldCheck size={18} />}
-                Confirmar deck
+              <button type="button" onClick={handleCreateDeck} disabled={!canCreateDeck}>
+                {state.loading === "create" ? <Loader2 className="spin" size={18} /> : <Plus size={18} />}
+                Criar deck
               </button>
             ) : (
-              <button type="button" onClick={handleSaveDeck} disabled={!canSaveDeck}>
-                {state.loading === "save" ? <Loader2 className="spin" size={18} /> : <Save size={18} />}
-                Salvar deck
-              </button>
-            )}
+              <>
+                <button type="button" onClick={handleSaveDeck} disabled={!canSaveDeck}>
+                  {state.loading === "save" ? <Loader2 className="spin" size={18} /> : <Save size={18} />}
+                  Salvar deck
+                </button>
 
-            <button type="button" onClick={handleGenerateApkg} disabled={!canGenerateApkg}>
-              {state.loading === "generate" ? <Loader2 className="spin" size={18} /> : <Wand2 size={18} />}
-              Gerar arquivo .apkg
-            </button>
+                <button type="button" onClick={handleGenerateApkg} disabled={!canGenerateApkg}>
+                  {state.loading === "generate" ? <Loader2 className="spin" size={18} /> : <Wand2 size={18} />}
+                  Gerar arquivo .apkg
+                </button>
+
+                <button type="button" className="danger" onClick={handleDeleteDeck} disabled={!canDeleteDeck}>
+                  {state.loading === "delete" ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}
+                  Excluir deck
+                </button>
+              </>
+            )}
           </div>
 
           {state.notice && (
@@ -709,7 +752,7 @@ export default function App() {
             </div>
           )}
 
-          {!canGenerateApkg && (
+          {state.mode === "update" && !canGenerateApkg && (
             <p className="muted">
               Para gerar o .apkg, o deck precisa estar salvo, confirmado, validado e sem alteracoes pendentes.
             </p>
@@ -767,13 +810,13 @@ export default function App() {
                       <div className="image-placeholder" />
                     )}
 
-                    <div>
-                      <strong>
-                        {item.quantity}x {item.card.name}
-                      </strong>
-                      <span>{item.card.typeLine || item.originalInputName}</span>
-                      <small>{item.resolutionSource === "database" ? "Banco local" : "Scryfall"}</small>
-                    </div>
+                    <span
+                      className={`source-icon ${item.resolutionSource}`}
+                      title={item.resolutionSource === "database" ? "Banco local" : "Scryfall"}
+                      aria-label={item.resolutionSource === "database" ? "Banco local" : "Scryfall"}
+                    >
+                      {item.resolutionSource === "database" ? <Database size={15} /> : <Cloud size={15} />}
+                    </span>
                   </article>
                 ))}
               </div>

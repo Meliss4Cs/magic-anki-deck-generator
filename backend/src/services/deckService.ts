@@ -3,6 +3,7 @@ import {
   createDeckCard,
   createDeckRecord,
   deactivateDeck,
+  deleteDeckRecord,
   getDeck,
   getDeckWithCards,
   listDecks,
@@ -280,4 +281,8 @@ export async function allDecks() {
 
 export async function archiveDeck(deckId: string) {
   return deactivateDeck(deckId);
+}
+
+export async function deleteDeck(deckId: string) {
+  return deleteDeckRecord(deckId);
 }

@@ -70,6 +70,12 @@ export function updateDeck(deckId: string, input: { cardList: string }) {
   });
 }
 
+export function deleteDeck(deckId: string) {
+  return request<Deck>(`/decks/${deckId}`, {
+    method: "DELETE",
+  });
+}
+
 export function generateApkg(deckId: string) {
   return request<GenerateResponse>(`/decks/${deckId}/generate`, {
     method: "POST",

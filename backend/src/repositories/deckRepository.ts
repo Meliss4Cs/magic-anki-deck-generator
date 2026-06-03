@@ -52,6 +52,26 @@ export async function deactivateDeck(deckId: string) {
   });
 }
 
+export async function deleteDeckRecord(deckId: string) {
+  return prisma.$transaction(async (tx) => {
+    const deck = await tx.deck.findUnique({
+      where: { id: deckId },
+    });
+
+    if (!deck || !deck.isActive) {
+      throw new Error("Deck nao encontrado.");
+    }
+
+    await tx.deckCard.deleteMany({
+      where: { deckId },
+    });
+
+    return tx.deck.delete({
+      where: { id: deckId },
+    });
+  });
+}
+
 export async function createDeckCard(input: {
   deckId: string;
   cardId: string;
