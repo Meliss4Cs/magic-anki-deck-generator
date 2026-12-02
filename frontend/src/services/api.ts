@@ -7,7 +7,9 @@ import type {
   UpdateDeckResponse,
 } from "../types/api";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3333/api";
+// No Mac o backend roda separado na 3333; publicado em um caminho (ex.: /magic/), a API fica em /magic/api.
+const API_URL =
+  import.meta.env.VITE_API_URL || (import.meta.env.BASE_URL === "/" ? "http://localhost:3333/api" : `${import.meta.env.BASE_URL}api`);
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   let response: Response;

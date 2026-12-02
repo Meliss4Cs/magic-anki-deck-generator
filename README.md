@@ -41,3 +41,12 @@ O frontend usa `VITE_API_URL` e por padrao espera o backend em `http://localhost
 - Banco `magic_anki_generator` criado no PostgreSQL local.
 - Migration inicial aplicada.
 - Backend e frontend compilando com sucesso.
+
+## Publicacao em um caminho (VPS)
+
+O site pode rodar em um subcaminho, como `https://servidor/magic/`:
+
+- Gere o frontend com `VITE_BASE=/magic/ npm --prefix frontend run build`; a API passa a ser chamada em `/magic/api`.
+- No nginx, `/magic/api/` aponta para o backend (`PORT` do `.env`) e `/magic/` serve `frontend/dist`.
+- O gerador precisa de Python com `genanki`; aponte `PYTHON_BIN` para ele.
+
