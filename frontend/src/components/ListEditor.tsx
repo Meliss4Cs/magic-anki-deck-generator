@@ -1,7 +1,7 @@
-import { AlertTriangle, Eraser, FileUp, ListChecks, Undo2 } from "lucide-react";
+import { AlertTriangle, Eraser, FileUp, Undo2 } from "lucide-react";
 import { forwardRef, useImperativeHandle, useMemo, useRef, useState, type DragEvent } from "react";
 import { hasDifferentName } from "../lib/cards";
-import { nameKey, organizeList, parseLine, parseList, repeatedNames, splitLines } from "../lib/cardList";
+import { nameKey, parseLine, parseList, repeatedNames, splitLines } from "../lib/cardList";
 import type { DeckPreviewResponse } from "../types/api";
 
 type Mark = "ok" | "nova" | "atencao" | "erro";
@@ -20,7 +20,7 @@ type Props = {
   placeholder: string;
   canUndo: boolean;
   onChange: (value: string) => void;
-  onOrganize: (value: string) => void;
+  onReplace: (value: string) => void;
   onUndo: () => void;
   onFileError: (message: string) => void;
 };
@@ -38,8 +38,6 @@ export const ListEditor = forwardRef<ListEditorHandle, Props>(function ListEdito
   const parsed = useMemo(() => parseList(value), [value]);
   const repeated = useMemo(() => repeatedNames(parsed), [parsed]);
   const total = parsed.reduce((sum, line) => sum + line.quantity, 0);
-  const organized = useMemo(() => organizeList(value), [value]);
-  const canOrganize = Boolean(value.trim()) && organized !== value.trim() && organized.length > 0;
 
   // As marcas seguem o nome da carta, e nao o numero da linha: continuam certas depois de editar.
   const marks = useMemo(() => {
@@ -88,7 +86,10 @@ export const ListEditor = forwardRef<ListEditorHandle, Props>(function ListEdito
   return (
     <div className="editor">
       <div className="editor-topo">
-        <label htmlFor="lista-cartas">Lista de cartas</label>
+        <div className="campo-titulo">
+          <label htmlFor="lista-cartas">Lista de cartas</label>
+          <span className="ajuda" id="lista-ajuda">Uma carta por linha: quantidade e nome.</span>
+        </div>
         <span className="codigo" aria-live="polite">
           {parsed.length} {parsed.length === 1 ? "linha" : "linhas"} · {total} {total === 1 ? "carta" : "cartas"}
         </span>
@@ -134,25 +135,18 @@ export const ListEditor = forwardRef<ListEditorHandle, Props>(function ListEdito
           placeholder={placeholder}
           disabled={disabled}
           aria-invalid={Boolean(error)}
-          aria-describedby="lista-ajuda"
+          aria-describedby={error ? "lista-ajuda lista-erro" : "lista-ajuda"}
         />
         {dragging && <div className="editor-soltar">Solte o arquivo de texto aqui</div>}
       </div>
 
-      <div className="editor-pe" id="lista-ajuda">
-        {error ? (
-          <span className="campo-erro">
-            <AlertTriangle size={14} /> {error}
-          </span>
-        ) : (
-          <span className="sutil">Uma carta por linha: quantidade e nome.</span>
-        )}
-      </div>
+      {error && (
+        <span className="campo-erro" id="lista-erro">
+          <AlertTriangle size={14} /> {error}
+        </span>
+      )}
 
       <div className="editor-ferramentas">
-        <button type="button" className="texto" onClick={() => props.onOrganize(organized)} disabled={disabled || !canOrganize} title="Soma as repetidas e tira códigos de edição, “x” e títulos de seção">
-          <ListChecks size={15} /> Organizar lista
-        </button>
         {props.canUndo && (
           <button type="button" className="texto" onClick={props.onUndo} disabled={disabled}>
             <Undo2 size={15} /> Desfazer
@@ -161,7 +155,7 @@ export const ListEditor = forwardRef<ListEditorHandle, Props>(function ListEdito
         <button type="button" className="texto" onClick={() => file.current?.click()} disabled={disabled}>
           <FileUp size={15} /> Abrir .txt
         </button>
-        <button type="button" className="texto" onClick={() => props.onOrganize("")} disabled={disabled || !value}>
+        <button type="button" className="texto" onClick={() => props.onReplace("")} disabled={disabled || !value}>
           <Eraser size={15} /> Limpar
         </button>
         <input

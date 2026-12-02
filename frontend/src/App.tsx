@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { DeckPicker, formatDate } from "./components/DeckPicker";
+import { ApkgDialog } from "./components/ApkgDialog";
 import { Dialog } from "./components/Dialog";
 import { Header } from "./components/Header";
 import { ListEditor, type ListEditorHandle } from "./components/ListEditor";
@@ -58,7 +59,7 @@ const SAMPLE_LIST = `4 Lightning Bolt
 type FieldErrors = { deckName?: string; selectedDeckId?: string; cardList?: string };
 
 const BUSY_TEXT = {
-  preview: "Conferindo as cartas",
+  preview: "Buscando cartas",
   create: "Criando o deck",
   save: "Salvando o deck",
   generate: "Gerando o pacote e baixando as imagens",
@@ -90,7 +91,7 @@ function Elapsed() {
 export default function App() {
   const [state, dispatch] = useReducer(reducer, { ...initialState, ...readDraft() });
   const [errors, setErrors] = useState<FieldErrors>({});
-  const [dialog, setDialog] = useState<"decks" | "edit" | "delete" | "discard" | "help" | null>(null);
+  const [dialog, setDialog] = useState<"decks" | "apkg" | "edit" | "delete" | "discard" | "help" | null>(null);
   const [pending, setPending] = useState<{ run: () => void } | null>(null);
   const [undoList, setUndoList] = useState<string | null>(null);
   const [tab, setTab] = useState<"lista" | "cartas">("lista");
@@ -459,6 +460,7 @@ export default function App() {
       return;
     }
 
+    setDialog("apkg");
     dispatch({ type: "ACTION_START", loading: "generate" });
 
     try {
@@ -607,10 +609,17 @@ export default function App() {
         </button>
       </div>
 
-      <main className="bancada">
-        <section className="painel" aria-label={state.mode === "create" ? "Criar deck Anki" : "Atualizar deck Anki"}>
+      <main className={`bancada${!state.preview && state.loading !== "preview" && state.loading !== "details" ? " bancada-vazia" : ""}`}>
+        <section className="painel" aria-labelledby="painel-titulo">
           <div className="painel-topo">
-            <h2>{state.mode === "create" ? "Criar deck Anki" : "Atualizar deck Anki"}</h2>
+            <div className="painel-titulo">
+              <h2 id="painel-titulo">{state.mode === "create" ? "Criar deck para o Anki" : "Atualizar deck para o Anki"}</h2>
+              {hint && (
+                <p className="dica" aria-live="polite">
+                  {hint}
+                </p>
+              )}
+            </div>
             <span className={`selo selo-${statusKind}`}>{statusText}</span>
           </div>
 
@@ -639,11 +648,13 @@ export default function App() {
                   )}
                 </label>
                 <label className="campo">
-                  <span>Descrição</span>
+                  <span>
+                    Descrição <span className="opcional">(opcional)</span>
+                  </span>
                   <input
                     value={state.description}
                     onChange={(event) => dispatch({ type: "SET_DESCRIPTION", value: event.target.value })}
-                    placeholder="Opcional"
+                    placeholder="Ex.: deck de comandante azul"
                     disabled={isBusy || lockedCreate}
                   />
                 </label>
@@ -655,13 +666,6 @@ export default function App() {
                 <button type="button" className="deck-atual" onClick={() => setDialog("decks")} disabled={isBusy} aria-labelledby="rotulo-deck deck-atual-nome">
                   <span className="deck-atual-texto">
                     <strong id="deck-atual-nome">{deckName || (state.loading === "decks" ? "Carregando…" : "Nenhum deck salvo")}</strong>
-                    {selectedDeck && (
-                      <span className="codigo">
-                        {formatDate(selectedDeck.createdAt)}
-                        {selectedDeck.createdAt ? " · " : ""}
-                        {state.decks.length} {state.decks.length === 1 ? "deck" : "decks"}
-                      </span>
-                    )}
                   </span>
                   {state.loading === "decks" || state.loading === "details" ? <Loader2 className="spin" size={17} /> : <ChevronsUpDown size={17} />}
                 </button>
@@ -676,8 +680,29 @@ export default function App() {
                   <Pencil size={16} />
                 </button>
                 </div>
-                {selectedDeck?.description && <span className="deck-descricao">{selectedDeck.description}</span>}
                 {errors.selectedDeckId && <span className="campo-erro"><AlertCircle size={14} /> {errors.selectedDeckId}</span>}
+              </div>
+            )}
+
+            {state.mode === "update" && selectedDeck && (
+              <div className="campo">
+                <span id="rotulo-descricao">
+                  Descrição <span className="opcional">(opcional)</span>
+                </span>
+                <button
+                  type="button"
+                  className="campo-leitura"
+                  onClick={openEdit}
+                  disabled={isBusy}
+                  aria-labelledby="rotulo-descricao"
+                  aria-describedby="descricao-valor"
+                  title="Editar nome e descrição"
+                >
+                  <span id="descricao-valor" className={selectedDeck.description ? "" : "sutil"}>
+                    {selectedDeck.description || "Sem descrição"}
+                  </span>
+                  <Pencil size={15} aria-hidden="true" />
+                </button>
               </div>
             )}
 
@@ -690,7 +715,7 @@ export default function App() {
               placeholder={SAMPLE_LIST}
               canUndo={undoList !== null}
               onChange={changeList}
-              onOrganize={replaceList}
+              onReplace={replaceList}
               onUndo={() => undoList !== null && changeList(undoList)}
               onFileError={(text) => dispatch({ type: "SET_NOTICE", notice: { kind: "error", text } })}
             />
@@ -773,9 +798,7 @@ export default function App() {
                     <X size={14} />
                   </button>
                 </p>
-              ) : (
-                hint && <p className="dica">{hint}</p>
-              )}
+              ) : null}
             </div>
 
             <div className="acoes">
@@ -795,9 +818,9 @@ export default function App() {
                     {state.loading === "save" ? <Loader2 className="spin" size={17} /> : <Save size={17} />}
                     Salvar deck
                   </button>
-                  <button type="button" className={`${buttonClass("generate")} acao-gerar`} onClick={handleGenerateApkg} disabled={!canGenerateApkg}>
-                    {state.loading === "generate" ? <Loader2 className="spin" size={17} /> : <Wand2 size={17} />}
-                    Gerar .apkg
+                  <button type="button" className={`${buttonClass("generate")} acao-gerar`} onClick={() => (state.downloadUrl ? setDialog("apkg") : void handleGenerateApkg())} disabled={!canGenerateApkg}>
+                    {state.loading === "generate" ? <Loader2 className="spin" size={17} /> : state.downloadUrl ? <Download size={17} /> : <Wand2 size={17} />}
+                    {state.downloadUrl ? "Baixar .apkg" : "Gerar .apkg"}
                   </button>
                   <button
                     type="button"
@@ -812,12 +835,6 @@ export default function App() {
                 </>
               )}
 
-              {state.downloadUrl && (
-                <a className="botao acao-baixar" href={state.downloadUrl}>
-                  <Download size={17} />
-                  Baixar arquivo .apkg
-                </a>
-              )}
             </div>
           </div>
         </section>
@@ -906,6 +923,18 @@ export default function App() {
             </button>
           </div>
         </Dialog>
+      )}
+
+      {dialog === "apkg" && (
+        <ApkgDialog
+          deckName={deckName}
+          cards={state.savedPreview?.cards.length ?? 0}
+          loading={state.loading === "generate"}
+          downloadUrl={state.downloadUrl}
+          error={state.notice?.kind === "error" ? state.notice.text : undefined}
+          onRetry={() => void handleGenerateApkg()}
+          onClose={() => setDialog(null)}
+        />
       )}
 
       {dialog === "edit" && (

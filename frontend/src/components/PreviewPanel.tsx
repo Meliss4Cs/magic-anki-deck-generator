@@ -1,6 +1,6 @@
 import { ArrowDownAZ, FilterX, Grid2x2, LayoutGrid, List, Rows3, Search, Square, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
-import { COLOR_NAMES, COLORS, cardColors, cardType, deckStats, firstImage, hasDifferentName, manaValue, normalizeName, type ColorCode } from "../lib/cards";
+import { COLOR_NAMES, COLORS, cardColors, cardType, deckStats, firstImage, manaValue, normalizeName, type ColorCode } from "../lib/cards";
 import type { LoadingAction } from "../lib/deckFlow";
 import { readValue, writeValue } from "../lib/storage";
 import type { DeckPreviewResponse, PreviewCard, UpdateDeckResponse } from "../types/api";
@@ -22,7 +22,6 @@ type Props = {
 };
 
 type Sort = "lista" | "nome" | "custo" | "cor" | "quantidade";
-type Origin = "todas" | "banco" | "scryfall" | "entra" | "conferir";
 type View = "grade" | "lista";
 type Size = "p" | "m" | "g";
 
@@ -33,7 +32,6 @@ export function PreviewPanel(props: Props) {
   const [query, setQuery] = useState("");
   const [colors, setColors] = useState<ColorCode[]>([]);
   const [type, setType] = useState("");
-  const [origin, setOrigin] = useState<Origin>("todas");
   const [sort, setSort] = useState<Sort>("lista");
   const [view, setView] = useState<View>(() => (readValue("magic-anki:vista") === "lista" ? "lista" : "grade"));
   const [size, setSize] = useState<Size>(() => {
@@ -53,14 +51,12 @@ export function PreviewPanel(props: Props) {
 
   const types = useMemo(() => deckStats(cards).types, [cards]);
   const presentColors = useMemo(() => new Set(cards.flatMap((item) => cardColors(item.card))), [cards]);
-  const differentCount = useMemo(() => cards.filter(hasDifferentName).length, [cards]);
 
   // Outra conferencia ou outro deck: os filtros antigos nao devem esconder cartas.
   useEffect(() => {
     setQuery("");
     setColors([]);
     setType("");
-    setOrigin("todas");
     setZoom(null);
   }, [preview]);
 
@@ -70,10 +66,6 @@ export function PreviewPanel(props: Props) {
       if (term && !normalizeName(`${item.card.name} ${item.originalInputName} ${item.card.typeLine || ""}`).includes(term)) return false;
       if (colors.length && !cardColors(item.card).some((color) => colors.includes(color))) return false;
       if (type && cardType(item.card) !== type) return false;
-      if (origin === "banco" && item.resolutionSource !== "database") return false;
-      if (origin === "scryfall" && item.resolutionSource !== "scryfall") return false;
-      if (origin === "entra" && !isNew(item)) return false;
-      if (origin === "conferir" && !hasDifferentName(item)) return false;
       return true;
     });
     const byName = (a: PreviewCard, b: PreviewCard) => a.card.name.localeCompare(b.card.name);
@@ -86,17 +78,15 @@ export function PreviewPanel(props: Props) {
     if (sort === "cor") list.sort((a, b) => colorRank(a) - colorRank(b) || byName(a, b));
     if (sort === "quantidade") list.sort((a, b) => b.quantity - a.quantity || byName(a, b));
     return list;
-  }, [cards, query, colors, type, origin, sort, savedIds, props.showDiff]);
+  }, [cards, query, colors, type, sort]);
 
-  const filtering = Boolean(query || colors.length || type || origin !== "todas");
+  const filtering = Boolean(query || colors.length || type);
   const searching = loading === "preview" || loading === "details";
-  const summary = preview?.summary;
 
   function clearFilters() {
     setQuery("");
     setColors([]);
     setType("");
-    setOrigin("todas");
   }
 
   return (
@@ -107,7 +97,7 @@ export function PreviewPanel(props: Props) {
           <p className="sutil" aria-live="polite">
             {searching
               ? loading === "preview"
-                ? "Buscando as cartas…"
+                ? "Buscando cartas…"
                 : "Carregando deck…"
               : preview
                 ? filtering
@@ -166,11 +156,22 @@ export function PreviewPanel(props: Props) {
 
       {searching && (
         <>
-          <p className="aviso aviso-info previa-espera">
-            {loading === "preview"
-              ? "Cartas já salvas aparecem na hora. Cada carta nova leva cerca de 1 segundo no Scryfall."
-              : "Trazendo a lista e as imagens deste deck."}
-          </p>
+          <div className="buscando" role="status">
+            <div className="embaralhar" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+              <span />
+            </div>
+            <div>
+              <strong>{loading === "preview" ? "Buscando cartas" : "Abrindo o deck"}</strong>
+              <p>
+                {loading === "preview"
+                  ? "Cartas já salvas aparecem na hora. Cada carta nova leva cerca de 1 segundo no Scryfall."
+                  : "Trazendo a lista e as imagens deste deck."}
+              </p>
+            </div>
+          </div>
           <div className="grade grade-m" aria-hidden="true">
             {Array.from({ length: Math.min(12, Math.max(4, props.expected || 8)) }, (_, index) => (
               <div className="esqueleto" key={index} />
@@ -183,17 +184,6 @@ export function PreviewPanel(props: Props) {
 
       {!searching && preview && (
         <>
-          {summary && (
-            <ul className="conferencia" aria-label="Resultado da conferência">
-              <li>Total <b>{summary.total}</b></li>
-              <li>No deck <b>{summary.existingInDeck}</b></li>
-              <li>Banco <b>{summary.existingInDatabase}</b></li>
-              <li className="info">Scryfall <b>{summary.newFromScryfall}</b></li>
-              <li className={summary.invalid ? "erro" : ""}>Inválidas <b>{summary.invalid}</b></li>
-              <li className={summary.removed ? "alerta" : ""}>Removidas <b>{summary.removed}</b></li>
-            </ul>
-          )}
-
           {props.lastChanges && (
             <div className="mudancas">
               <strong>O que mudou ao salvar</strong>
@@ -261,13 +251,6 @@ export function PreviewPanel(props: Props) {
                 ))}
               </select>
 
-              <select aria-label="Filtrar por origem" value={origin} onChange={(event) => setOrigin(event.target.value as Origin)}>
-                <option value="todas">Todas as origens</option>
-                <option value="banco">Banco local</option>
-                <option value="scryfall">Scryfall</option>
-                {props.showDiff && <option value="entra">Entram no deck</option>}
-                {differentCount > 0 && <option value="conferir">Nome para conferir ({differentCount})</option>}
-              </select>
 
               <label className="ordenar">
                 <ArrowDownAZ size={16} aria-hidden="true" />

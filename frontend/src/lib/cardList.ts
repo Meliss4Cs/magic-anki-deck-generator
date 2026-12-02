@@ -34,34 +34,3 @@ export function repeatedNames(lines: ListLine[]) {
   }
   return repeated;
 }
-
-const HEADINGS =
-  /^(deck|main ?deck|mainboard|main|sideboard|commander|companion|maybeboard|comandante|reserva|lands?|creatures?|instants?|sorcer(y|ies)|artifacts?|enchantments?|planeswalkers?|terrenos|criaturas)\s*(\(\d+\))?:?$/i;
-
-/** Arruma listas copiadas de outros sites. Nao inventa nome: so tira enfeites e soma repetidas. */
-export function organizeList(text: string) {
-  const items = new Map<string, { name: string; quantity: number }>();
-
-  for (const raw of splitLines(text)) {
-    let line = raw.trim().replace(/^[-*•]\s+/, "").replace(/^SB:\s*/i, "");
-    if (!line || line.startsWith("//") || line.startsWith("#") || HEADINGS.test(line)) continue;
-
-    line = line
-      .replace(/\s+\*[A-Z]+\*.*$/i, "")
-      .replace(/\s+#.*$/, "")
-      .replace(/\s+\([a-z0-9]{2,6}\)(\s+[\w★-]+)?$/i, "")
-      .replace(/\s+\[[a-z0-9 ,{}-]+\]$/i, "")
-      .trim();
-
-    const match = line.match(/^(\d+)\s*x?\s+(.+)$/i);
-    const name = (match ? match[2] : line).trim();
-    const quantity = match ? Number.parseInt(match[1], 10) : 1;
-    if (!name) continue;
-
-    const current = items.get(nameKey(name));
-    if (current) current.quantity += quantity;
-    else items.set(nameKey(name), { name, quantity });
-  }
-
-  return [...items.values()].map((item) => `${item.quantity} ${item.name}`).join("\n");
-}

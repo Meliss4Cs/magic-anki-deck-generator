@@ -108,3 +108,21 @@ O Scryfall passou a recusar (erro 400) quem baixa imagens sem se identificar, e 
 - O download envia a mesma identificação da busca, `magic-anki-deck-generator/0.1`, em uma constante única (`scryfallClient.ts`). Ela já era genérica, sem dados pessoais.
 - Se o download falhar, a mensagem diz qual carta e por quê: imagem inexistente, limite de downloads, recusa com o motivo, falha do Scryfall ou falta de conexão.
 - Verificação: 22 testes da API passando, incluindo o cabeçalho e três falhas; geração real pelo código compilado, em banco descartável, baixando imagens novas do Scryfall sem ajuste por fora. Banco real, imagens e `.apkg` existentes idênticos antes e depois.
+
+## 11. Ajustes visuais pedidos (dezembro de 2026)
+
+| Pedido | Como ficou |
+| --- | --- |
+| Azul e cinza calmos no lugar do verde | Azul-acinzentado `#3e5f83` sobre cinzas frios; no escuro, `#8eadd2`. As cores de mana continuam só como informação. |
+| Prévia menor sem cartas | Sem cartas, o painel do deck fica com cerca de 60% da largura. O painel também ficou mais largo nas duas telas. |
+| Descrição abaixo do nome | Os dois campos ficam um sobre o outro; a descrição continua opcional. Em “Atualizar”, a descrição aparece abaixo do deck e abre a edição. |
+| Títulos | “Criar deck para o Anki” e “Atualizar deck para o Anki”. |
+| Dicas sob os títulos | A dica da etapa fica sob o título do painel e “Uma carta por linha…” sob “Lista de cartas”. Não há mais texto abaixo do nome do deck nem perto dos botões. |
+| Organizar lista | Removido. “Desfazer” continua após usar uma sugestão ou remover uma linha. |
+| Busca | Faixa “Buscando cartas…” com quatro cartas se embaralhando (parada para quem pede menos movimento). |
+| Resumo | Ficam Cartas, Terrenos, curva de mana e cores. Saíram “Diferentes”, “Custo médio” e a fileira de selos (Total, Banco, Scryfall etc.). |
+| Filtro de origem | Removido; o ícone de origem continua em cada carta. |
+| Etapas | Blocos com fundo azul-claro quando concluídos e borda azul na etapa atual, ligados por traços. |
+| Geração do .apkg | Abre um pop-up com cartas caindo em uma caixa; no fim, a caixa recebe um selo e aparece “Baixar arquivo .apkg”. Se der erro, mostra o motivo e “Tentar de novo”. O pop-up pode ser fechado durante a geração; depois, “Baixar .apkg” o reabre. |
+
+Conferido com gravações simuladas: telas vazia, buscando, com erro, atualizar e pop-up (gerando, pronto, erro), nos dois temas, com contraste AA, a 390px sem rolagem lateral e sem erros no console.

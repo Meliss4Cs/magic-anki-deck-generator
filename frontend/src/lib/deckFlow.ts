@@ -325,7 +325,7 @@ export function reducer(state: DeckFlowState, action: Action): DeckFlowState {
         ...state,
         downloadUrl: action.downloadUrl,
         loading: null,
-        notice: { kind: "success", text: "Arquivo .apkg gerado com sucesso. Baixe no botão abaixo." },
+        notice: { kind: "success", text: "Arquivo .apkg gerado. Use “Baixar .apkg” para baixar de novo." },
       };
 
     case "DELETE_DECK_SUCCESS": {

@@ -24,16 +24,8 @@ export function DeckSummary({ cards }: { cards: PreviewCard[] }) {
           <dd>{stats.total}</dd>
         </div>
         <div>
-          <dt>Diferentes</dt>
-          <dd>{stats.unique}</dd>
-        </div>
-        <div>
           <dt>Terrenos</dt>
           <dd>{stats.lands}</dd>
-        </div>
-        <div>
-          <dt>Custo médio</dt>
-          <dd>{stats.average === null ? "—" : stats.average.toFixed(1).replace(".", ",")}</dd>
         </div>
       </dl>
 
