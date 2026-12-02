@@ -1,32 +1,53 @@
 import {
   AlertCircle,
   CheckCircle2,
-  Cloud,
-  Database,
+  ChevronsUpDown,
   Download,
-  FolderOpen,
+  ExternalLink,
   Loader2,
+  Pencil,
   Plus,
-  RefreshCcw,
   Save,
   Search,
   Trash2,
   Wand2,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useReducer } from "react";
-import { z } from "zod";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { DeckPicker, formatDate } from "./components/DeckPicker";
+import { Dialog } from "./components/Dialog";
+import { Header } from "./components/Header";
+import { ListEditor, type ListEditorHandle } from "./components/ListEditor";
+import { PreviewPanel } from "./components/PreviewPanel";
+import { Steps, type Step } from "./components/Steps";
+import { parseList, splitLines } from "./lib/cardList";
+import {
+  deckDetailsSchema,
+  deckFormSchema,
+  deckUpdateSchema,
+  hasValidationErrors,
+  hasValidCards,
+  initialState,
+  reducer,
+  type Mode,
+} from "./lib/deckFlow";
+import { EMPTY_DRAFT, readDraft, writeDraft } from "./lib/storage";
+import { accentMessage } from "./lib/text";
 import {
   absoluteDownloadUrl,
   createDeck,
   deleteDeck,
+  editDeck,
   generateApkg,
   getDeck,
   listDecks,
+  listTrash,
   previewDeck,
   previewDeckUpdate,
+  restoreDeck,
   updateDeck,
 } from "./services/api";
-import type { Deck, DeckPreviewResponse, UpdateDeckResponse } from "./types/api";
+import type { Deck, PreviewError } from "./types/api";
 import "./styles.css";
 
 const SAMPLE_LIST = `4 Lightning Bolt
@@ -34,323 +55,50 @@ const SAMPLE_LIST = `4 Lightning Bolt
 1 Sol Ring
 1 Out of Time`;
 
-const deckFormSchema = z.object({
-  deckName: z.string().trim().min(1, "Informe o nome do deck antes de criar."),
-  description: z.string().trim().optional(),
-  cardList: z.string().trim().min(1, "Informe a lista de cartas antes de buscar."),
-});
+type FieldErrors = { deckName?: string; selectedDeckId?: string; cardList?: string };
 
-const deckUpdateSchema = z.object({
-  selectedDeckId: z.string().trim().min(1, "Selecione um deck salvo antes de continuar."),
-  cardList: z.string().trim().min(1, "Informe a lista de cartas antes de buscar."),
-});
+const BUSY_TEXT = {
+  preview: "Conferindo as cartas",
+  create: "Criando o deck",
+  save: "Salvando o deck",
+  generate: "Gerando o pacote e baixando as imagens",
+  delete: "Movendo para a lixeira",
+  edit: "Salvando nome e descrição",
+  restore: "Restaurando o deck",
+  decks: "Carregando decks",
+  details: "Carregando o deck",
+} as const;
 
-type Mode = "create" | "update";
-type LoadingAction = "preview" | "create" | "save" | "generate" | "delete" | "decks" | "details" | null;
-type Notice = { kind: "info" | "success" | "error"; text: string };
-
-type DeckFlowState = {
-  mode: Mode;
-  deckName: string;
-  description: string;
-  cardList: string;
-  originalListText: string;
-  validatedListText: string;
-  decks: Deck[];
-  selectedDeckId: string;
-  preview: DeckPreviewResponse | null;
-  currentDeck: Deck | null;
-  lastChanges: UpdateDeckResponse["changes"] | null;
-  downloadUrl: string;
-  loading: LoadingAction;
-  notice: Notice | null;
-  isDirty: boolean;
-  isValidated: boolean;
-  isConfirmed: boolean;
-  isSaved: boolean;
-};
-
-type Action =
-  | { type: "SET_MODE"; mode: Mode }
-  | { type: "SET_DECK_NAME"; value: string }
-  | { type: "SET_DESCRIPTION"; value: string }
-  | { type: "SET_CARD_LIST"; value: string }
-  | { type: "SET_SELECTED_DECK"; deckId: string }
-  | { type: "LOAD_DECKS_START" }
-  | { type: "LOAD_DECKS_SUCCESS"; decks: Deck[] }
-  | { type: "LOAD_DETAILS_START" }
-  | { type: "LOAD_DETAILS_SUCCESS"; deck: Deck; cardList: string; preview: DeckPreviewResponse }
-  | { type: "ACTION_START"; loading: Exclude<LoadingAction, null> }
-  | { type: "PREVIEW_SUCCESS"; preview: DeckPreviewResponse }
-  | { type: "CREATE_DECK_SUCCESS"; deck: Deck; preview: DeckPreviewResponse }
-  | { type: "SAVE_UPDATE_SUCCESS"; deck: Deck; preview: DeckPreviewResponse; changes: UpdateDeckResponse["changes"] }
-  | { type: "GENERATE_SUCCESS"; downloadUrl: string }
-  | { type: "DELETE_DECK_SUCCESS"; deckId: string }
-  | { type: "ACTION_ERROR"; message: string }
-  | { type: "SET_NOTICE"; notice: Notice | null };
-
-const initialState: DeckFlowState = {
-  mode: "create",
-  deckName: "",
-  description: "",
-  cardList: "",
-  originalListText: "",
-  validatedListText: "",
-  decks: [],
-  selectedDeckId: "",
-  preview: null,
-  currentDeck: null,
-  lastChanges: null,
-  downloadUrl: "",
-  loading: null,
-  notice: null,
-  isDirty: true,
-  isValidated: false,
-  isConfirmed: false,
-  isSaved: false,
-};
-
-function firstImage(card: DeckPreviewResponse["cards"][number]["card"]) {
-  return card.imageNormal || card.faces[0]?.imageNormal || card.imageLarge || card.faces[0]?.imageLarge || card.imageArtCrop || card.faces[0]?.imageArtCrop;
+function errorReason(error: PreviewError) {
+  if (error.code === "not_exact") return "Sem carta com esse nome exato. Escolha a certa:";
+  if (error.code === "ambiguous") return "Pode ser mais de uma carta. Escolha a certa:";
+  if (error.code === "not_found") return "Não encontrada no Scryfall";
+  if (error.code === "rate_limited") return error.message;
+  return accentMessage(error.message);
 }
 
-function hasValidationErrors(preview: DeckPreviewResponse | null) {
-  return Boolean(preview && preview.errors.length > 0);
-}
-
-function hasValidCards(preview: DeckPreviewResponse | null) {
-  return Boolean(preview && preview.cards.length > 0);
-}
-
-function changesMessage(changes?: UpdateDeckResponse["changes"] | null) {
-  if (!changes) {
-    return "";
-  }
-
-  const added = changes.addedFromDatabase + changes.addedFromScryfall;
-  return `Mantidas: ${changes.kept}. Adicionadas: ${added}. Removidas: ${changes.removed.length}.`;
-}
-
-function reducer(state: DeckFlowState, action: Action): DeckFlowState {
-  switch (action.type) {
-    case "SET_MODE":
-      return {
-        ...initialState,
-        mode: action.mode,
-        decks: state.decks,
-      };
-
-    case "SET_DECK_NAME":
-      return {
-        ...state,
-        deckName: action.value,
-        downloadUrl: "",
-        notice: null,
-        isConfirmed: state.isSaved ? false : state.isConfirmed,
-      };
-
-    case "SET_DESCRIPTION":
-      return {
-        ...state,
-        description: action.value,
-        downloadUrl: "",
-        notice: null,
-        isConfirmed: state.isSaved ? false : state.isConfirmed,
-      };
-
-    case "SET_CARD_LIST": {
-      const returnedToSavedList = state.mode === "update" && action.value === state.originalListText;
-      const returnedToValidatedList = action.value === state.validatedListText && state.validatedListText.length > 0;
-
-      if (returnedToSavedList) {
-        return {
-          ...state,
-          cardList: action.value,
-          downloadUrl: "",
-          notice: null,
-          isDirty: false,
-          isValidated: true,
-          isConfirmed: true,
-          isSaved: true,
-        };
-      }
-
-      if (returnedToValidatedList) {
-        return {
-          ...state,
-          cardList: action.value,
-          downloadUrl: "",
-          notice: null,
-          currentDeck: state.mode === "create" ? null : state.currentDeck,
-          isDirty: state.mode === "update" ? action.value !== state.originalListText : false,
-          isValidated: true,
-          isConfirmed: false,
-          isSaved: state.mode === "update" && action.value === state.originalListText,
-        };
-      }
-
-      return {
-        ...state,
-        cardList: action.value,
-        downloadUrl: "",
-        notice: null,
-        currentDeck: state.mode === "create" ? null : state.currentDeck,
-        isDirty: true,
-        isValidated: returnedToValidatedList,
-        isConfirmed: false,
-        isSaved: state.mode === "update" ? state.isSaved : false,
-      };
-    }
-
-    case "SET_SELECTED_DECK":
-      return {
-        ...state,
-        selectedDeckId: action.deckId,
-        preview: null,
-        currentDeck: null,
-        cardList: "",
-        originalListText: "",
-        validatedListText: "",
-        lastChanges: null,
-        downloadUrl: "",
-        notice: null,
-        isDirty: false,
-        isValidated: false,
-        isConfirmed: false,
-        isSaved: false,
-      };
-
-    case "LOAD_DECKS_START":
-      return { ...state, loading: "decks" };
-
-    case "LOAD_DECKS_SUCCESS":
-      return {
-        ...state,
-        decks: action.decks,
-        selectedDeckId: state.selectedDeckId || action.decks[0]?.id || "",
-        loading: null,
-      };
-
-    case "LOAD_DETAILS_START":
-      return { ...state, loading: "details", notice: null };
-
-    case "LOAD_DETAILS_SUCCESS":
-      return {
-        ...state,
-        deckName: action.deck.name,
-        description: action.deck.description || "",
-        cardList: action.cardList,
-        originalListText: action.cardList,
-        validatedListText: action.cardList,
-        preview: action.preview,
-        currentDeck: action.deck,
-        lastChanges: null,
-        downloadUrl: "",
-        loading: null,
-        notice: { kind: "success", text: "Deck carregado com lista e previa de cartas." },
-        isDirty: false,
-        isValidated: true,
-        isConfirmed: true,
-        isSaved: true,
-      };
-
-    case "ACTION_START":
-      return { ...state, loading: action.loading, notice: null, downloadUrl: action.loading === "generate" ? state.downloadUrl : "" };
-
-    case "PREVIEW_SUCCESS": {
-      const valid = action.preview.cards.length > 0 && action.preview.errors.length === 0;
-
-      return {
-        ...state,
-        preview: action.preview,
-        validatedListText: state.cardList,
-        loading: null,
-        lastChanges: null,
-        downloadUrl: "",
-        notice: valid
-          ? { kind: "success", text: state.mode === "create" ? "Cartas validadas. Agora voce pode criar o deck." : "Cartas validadas. Agora voce pode salvar o deck." }
-          : { kind: "error", text: "A validacao encontrou cartas com erro. Corrija a lista e busque novamente." },
-        isDirty: !valid || (state.mode === "update" && state.cardList !== state.originalListText),
-        isValidated: valid,
-        isConfirmed: false,
-        isSaved: state.mode === "update" && state.cardList === state.originalListText,
-      };
-    }
-
-    case "CREATE_DECK_SUCCESS":
-      return {
-        ...state,
-        mode: "update",
-        selectedDeckId: action.deck.id,
-        decks: [action.deck, ...state.decks.filter((deck) => deck.id !== action.deck.id)],
-        deckName: action.deck.name,
-        description: action.deck.description || "",
-        currentDeck: action.deck,
-        preview: action.preview,
-        originalListText: state.cardList,
-        validatedListText: state.cardList,
-        loading: null,
-        lastChanges: null,
-        downloadUrl: "",
-        notice: { kind: "success", text: "Deck criado e selecionado para atualizacao." },
-        isDirty: false,
-        isValidated: true,
-        isConfirmed: true,
-        isSaved: true,
-      };
-
-    case "SAVE_UPDATE_SUCCESS":
-      return {
-        ...state,
-        currentDeck: action.deck,
-        preview: action.preview,
-        originalListText: state.cardList,
-        validatedListText: state.cardList,
-        loading: null,
-        lastChanges: action.changes,
-        downloadUrl: "",
-        notice: { kind: "success", text: `Deck salvo. ${changesMessage(action.changes)}` },
-        isDirty: false,
-        isValidated: true,
-        isConfirmed: true,
-        isSaved: true,
-      };
-
-    case "GENERATE_SUCCESS":
-      return {
-        ...state,
-        downloadUrl: action.downloadUrl,
-        loading: null,
-        notice: { kind: "success", text: "Arquivo .apkg gerado com sucesso." },
-      };
-
-    case "DELETE_DECK_SUCCESS": {
-      const decks = state.decks.filter((deck) => deck.id !== action.deckId);
-
-      return {
-        ...initialState,
-        mode: "update",
-        decks,
-        selectedDeckId: decks[0]?.id || "",
-        loading: null,
-        notice: { kind: "success", text: "Deck excluido. As cartas permanecem no banco." },
-      };
-    }
-
-    case "ACTION_ERROR":
-      return {
-        ...state,
-        loading: null,
-        notice: { kind: "error", text: action.message },
-      };
-
-    case "SET_NOTICE":
-      return { ...state, notice: action.notice };
-  }
+/** Conta os segundos para a pessoa saber que a espera esta andando. */
+function Elapsed() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <span className="codigo" aria-hidden="true">{seconds}s</span>;
 }
 
 export default function App() {
-  const [state, dispatch] = useReducer(reducer, initialState);
+  const [state, dispatch] = useReducer(reducer, { ...initialState, ...readDraft() });
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [dialog, setDialog] = useState<"decks" | "edit" | "delete" | "discard" | "help" | null>(null);
+  const [pending, setPending] = useState<{ run: () => void } | null>(null);
+  const [undoList, setUndoList] = useState<string | null>(null);
+  const [tab, setTab] = useState<"lista" | "cartas">("lista");
+  const [trash, setTrash] = useState<Deck[] | null>(null);
+  const [editForm, setEditForm] = useState({ name: "", description: "", error: "" });
+  const editor = useRef<ListEditorHandle>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
 
   const selectedDeck = useMemo(
     () => state.decks.find((deck) => deck.id === state.selectedDeckId) || null,
@@ -358,11 +106,7 @@ export default function App() {
   );
 
   const isBusy = state.loading !== null;
-  const validationErrors = state.preview?.errors || [];
-  const canValidateCards =
-    !isBusy &&
-    Boolean(state.cardList.trim()) &&
-    (state.mode === "create" ? Boolean(state.deckName.trim()) : Boolean(state.selectedDeckId));
+  const canValidateCards = !isBusy;
   const canCreateDeck =
     state.mode === "create" &&
     !isBusy &&
@@ -404,7 +148,7 @@ export default function App() {
     } catch (error) {
       dispatch({
         type: "ACTION_ERROR",
-        message: error instanceof Error ? error.message : "Falha ao carregar decks salvos.",
+        message: error instanceof Error ? accentMessage(error.message) : "Falha ao carregar decks salvos.",
       });
     }
   }
@@ -423,7 +167,7 @@ export default function App() {
     } catch (error) {
       dispatch({
         type: "ACTION_ERROR",
-        message: error instanceof Error ? error.message : "Falha ao carregar cartas do deck.",
+        message: error instanceof Error ? accentMessage(error.message) : "Falha ao carregar cartas do deck.",
       });
     }
   }
@@ -440,8 +184,149 @@ export default function App() {
     }
   }, [state.mode, state.selectedDeckId]);
 
+  // O rascunho do deck novo fica guardado no navegador ate o deck ser criado.
+  useEffect(() => {
+    if (state.mode === "create") {
+      writeDraft({ deckName: state.deckName, description: state.description, cardList: state.cardList });
+    }
+  }, [state.mode, state.deckName, state.description, state.cardList]);
+
+  const hasUnsavedUpdate = state.mode === "update" && Boolean(state.selectedDeckId) && state.cardList !== state.originalListText;
+
+  useEffect(() => {
+    if (!hasUnsavedUpdate) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasUnsavedUpdate]);
+
+  // Avisos de sucesso e informacao saem sozinhos; erros ficam ate serem resolvidos.
+  useEffect(() => {
+    if (!state.notice || state.notice.kind === "error") return;
+    const timer = window.setTimeout(() => dispatch({ type: "SET_NOTICE", notice: null }), state.notice.restoreDeckId ? 20000 : 7000);
+    return () => window.clearTimeout(timer);
+  }, [state.notice]);
+
+  function guard(run: () => void) {
+    if (!hasUnsavedUpdate) {
+      run();
+      return;
+    }
+    setPending({ run });
+    setDialog("discard");
+  }
+
   function selectMode(nextMode: Mode) {
-    dispatch({ type: "SET_MODE", mode: nextMode });
+    if (nextMode === state.mode) return;
+    guard(() => {
+      setErrors({});
+      setUndoList(null);
+      setDialog(null);
+      setTab("lista");
+      dispatch({ type: "SET_MODE", mode: nextMode });
+    });
+  }
+
+  function selectDeck(deckId: string) {
+    if (deckId === state.selectedDeckId) {
+      setDialog(null);
+      if (!state.currentDeck) void loadDeckDetails(deckId);
+      return;
+    }
+    setDialog(null);
+    guard(() => {
+      setErrors({});
+      setUndoList(null);
+      setDialog(null);
+      dispatch({ type: "SET_SELECTED_DECK", deckId });
+    });
+  }
+
+  function changeList(value: string) {
+    setErrors((current) => ({ ...current, cardList: undefined }));
+    setUndoList(null);
+    dispatch({ type: "SET_CARD_LIST", value });
+  }
+
+  function replaceList(value: string) {
+    const previous = state.cardList;
+    changeList(value);
+    setUndoList(previous);
+  }
+
+  function removeErrorLine(originalLine: string) {
+    const lines = splitLines(state.cardList);
+    const index = lines.findIndex((line) => line.trim() === originalLine);
+    if (index >= 0) replaceList(lines.filter((_, position) => position !== index).join("\n"));
+  }
+
+  function applySuggestion(error: PreviewError, name: string) {
+    const lines = splitLines(state.cardList).map((line) => {
+      if (line.trim() !== error.originalLine) return line;
+      const quantity = error.originalLine.match(/^(\d+)\s+/)?.[1] || "1";
+      return `${quantity} ${name}`;
+    });
+    replaceList(lines.join("\n"));
+  }
+
+  async function loadTrash() {
+    setTrash(null);
+    try {
+      setTrash(await listTrash());
+    } catch (error) {
+      setTrash([]);
+      dispatch({ type: "ACTION_ERROR", message: error instanceof Error ? accentMessage(error.message) : "Falha ao abrir a lixeira." });
+    }
+  }
+
+  async function handleRestoreDeck(deckId: string) {
+    dispatch({ type: "ACTION_START", loading: "restore" });
+    try {
+      const deck = await restoreDeck(deckId);
+      setTrash((current) => current?.filter((item) => item.id !== deckId) ?? null);
+      dispatch({ type: "RESTORE_DECK_SUCCESS", deck });
+    } catch (error) {
+      dispatch({ type: "ACTION_ERROR", message: error instanceof Error ? accentMessage(error.message) : "Falha ao restaurar deck." });
+    }
+  }
+
+  function openEdit() {
+    const deck = state.currentDeck || selectedDeck;
+    if (!deck) return;
+    setEditForm({ name: deck.name, description: deck.description || "", error: "" });
+    setDialog("edit");
+  }
+
+  async function handleEditDeck() {
+    const validation = deckDetailsSchema.safeParse(editForm);
+    if (!validation.success) {
+      setEditForm((current) => ({ ...current, error: validation.error.issues[0]?.message || "Verifique os dados." }));
+      return;
+    }
+
+    dispatch({ type: "ACTION_START", loading: "edit" });
+    try {
+      const deck = await editDeck(state.selectedDeckId, validation.data);
+      setDialog(null);
+      dispatch({ type: "EDIT_DECK_SUCCESS", deck });
+    } catch (error) {
+      const message = error instanceof Error ? accentMessage(error.message) : "Falha ao salvar nome e descrição.";
+      setEditForm((current) => ({ ...current, error: message }));
+      dispatch({ type: "ACTION_ERROR", message });
+    }
+  }
+
+  function showValidation(issues: Array<{ path: PropertyKey[]; message: string }>) {
+    const found: FieldErrors = {};
+    for (const issue of issues) found[issue.path[0] as keyof FieldErrors] ??= issue.message;
+    setErrors(found);
+    setTab("lista");
+    dispatch({ type: "SET_NOTICE", notice: { kind: "error", text: issues[0]?.message || "Verifique os dados." } });
+    window.setTimeout(() => {
+      if (found.deckName) nameInput.current?.focus();
+      else if (found.selectedDeckId) setDialog("decks");
+      else editor.current?.focus();
+    });
   }
 
   async function handlePreview() {
@@ -458,10 +343,11 @@ export default function App() {
           });
 
     if (!validation.success) {
-      dispatch({ type: "SET_NOTICE", notice: { kind: "error", text: validation.error.issues[0]?.message || "Verifique os dados." } });
+      showValidation(validation.error.issues);
       return;
     }
 
+    setErrors({});
     dispatch({ type: "ACTION_START", loading: "preview" });
 
     try {
@@ -471,10 +357,11 @@ export default function App() {
           : await previewDeckUpdate(state.selectedDeckId, state.cardList);
 
       dispatch({ type: "PREVIEW_SUCCESS", preview: result });
+      setTab(result.errors.length > 0 || result.cards.length === 0 ? "lista" : "cartas");
     } catch (error) {
       dispatch({
         type: "ACTION_ERROR",
-        message: error instanceof Error ? error.message : "Falha ao validar lista de cartas.",
+        message: error instanceof Error ? accentMessage(error.message) : "Falha ao validar lista de cartas.",
       });
     }
   }
@@ -487,14 +374,14 @@ export default function App() {
     });
 
     if (!validation.success) {
-      dispatch({ type: "SET_NOTICE", notice: { kind: "error", text: validation.error.issues[0]?.message || "Verifique os dados." } });
+      showValidation(validation.error.issues);
       return;
     }
 
     if (!canCreateDeck) {
       dispatch({
         type: "SET_NOTICE",
-        notice: { kind: "error", text: "Crie o deck apenas depois de buscar cartas e resolver todos os erros de validacao." },
+        notice: { kind: "error", text: "Crie o deck apenas depois de buscar cartas e resolver todos os erros de validação." },
       });
       return;
     }
@@ -508,11 +395,13 @@ export default function App() {
         cardList: validation.data.cardList,
       });
 
+      writeDraft(EMPTY_DRAFT);
+      setUndoList(null);
       dispatch({ type: "CREATE_DECK_SUCCESS", deck: created.deck, preview: created.preview });
     } catch (error) {
       dispatch({
         type: "ACTION_ERROR",
-        message: error instanceof Error ? error.message : "Falha ao criar deck.",
+        message: error instanceof Error ? accentMessage(error.message) : "Falha ao criar deck.",
       });
     }
   }
@@ -524,7 +413,7 @@ export default function App() {
     });
 
     if (!validation.success) {
-      dispatch({ type: "SET_NOTICE", notice: { kind: "error", text: validation.error.issues[0]?.message || "Verifique os dados." } });
+      showValidation(validation.error.issues);
       return;
     }
 
@@ -553,7 +442,7 @@ export default function App() {
     } catch (error) {
       dispatch({
         type: "ACTION_ERROR",
-        message: error instanceof Error ? error.message : "Falha ao salvar atualizacao do deck.",
+        message: error instanceof Error ? accentMessage(error.message) : "Falha ao salvar atualização do deck.",
       });
     }
   }
@@ -564,7 +453,7 @@ export default function App() {
         type: "SET_NOTICE",
         notice: {
           kind: "error",
-          text: "Gere o .apkg somente depois que o deck estiver salvo, confirmado e sem alteracoes pendentes.",
+          text: "Gere o .apkg somente depois que o deck estiver salvo, confirmado e sem alterações pendentes.",
         },
       });
       return;
@@ -578,7 +467,7 @@ export default function App() {
     } catch (error) {
       dispatch({
         type: "ACTION_ERROR",
-        message: error instanceof Error ? error.message : "Falha ao gerar arquivo .apkg.",
+        message: error instanceof Error ? accentMessage(error.message) : "Falha ao gerar arquivo .apkg.",
       });
     }
   }
@@ -592,13 +481,7 @@ export default function App() {
       return;
     }
 
-    const deckName = state.currentDeck?.name || selectedDeck?.name || "este deck";
-    const confirmed = window.confirm(`Excluir "${deckName}"? As cartas continuarao salvas no banco.`);
-
-    if (!confirmed) {
-      return;
-    }
-
+    setDialog(null);
     dispatch({ type: "ACTION_START", loading: "delete" });
 
     try {
@@ -607,233 +490,511 @@ export default function App() {
     } catch (error) {
       dispatch({
         type: "ACTION_ERROR",
-        message: error instanceof Error ? error.message : "Falha ao excluir deck.",
+        message: error instanceof Error ? accentMessage(error.message) : "Falha ao excluir deck.",
       });
     }
   }
 
-  const statusText = state.isDirty
-    ? "Alteracoes pendentes"
+  const lines = useMemo(() => parseList(state.cardList), [state.cardList]);
+  const cardTotal = lines.reduce((sum, line) => sum + line.quantity, 0);
+  const deckName = state.currentDeck?.name || selectedDeck?.name || "";
+  const stale = Boolean(state.preview) && state.cardList !== state.validatedListText;
+  const showDiff =
+    state.mode === "update" && Boolean(state.savedPreview) && state.isDirty && state.preview !== state.savedPreview;
+
+  // Erros que ainda estao na lista: os que a pessoa ja corrigiu somem na hora.
+  const openErrors = useMemo(() => {
+    const present = new Set(splitLines(state.cardList).map((line) => line.trim()));
+    return (state.preview?.errors || []).filter((error) => present.has(error.originalLine));
+  }, [state.cardList, state.preview]);
+
+  const listReady = lines.length > 0 && (state.mode === "create" ? Boolean(state.deckName.trim()) : Boolean(state.selectedDeckId));
+  const savedNow = state.isSaved && !state.isDirty;
+  const checkFailed = !state.isValidated && openErrors.length > 0;
+  const busyStep = state.loading === "preview" ? 1 : state.loading === "create" || state.loading === "save" ? 2 : state.loading === "generate" ? 3 : -1;
+  const doneSteps = [listReady, state.isValidated && !hasValidationErrors(state.preview), savedNow, Boolean(state.downloadUrl)];
+  const currentStep = doneSteps.findIndex((done) => !done);
+  const stepState = (index: number): Step["state"] =>
+    busyStep === index ? "busy" : index === 1 && checkFailed ? "error" : doneSteps[index] && (currentStep === -1 || index < currentStep) ? "done" : index === currentStep ? "current" : "waiting";
+
+  const steps: Step[] = [
+    { label: "Lista", detail: lines.length ? `${cardTotal} cartas` : "Cole suas cartas", state: stepState(0) },
+    {
+      label: "Conferência",
+      detail: checkFailed ? `${openErrors.length} com erro` : doneSteps[1] ? "Tudo certo" : "Buscar cartas",
+      state: stepState(1),
+    },
+    {
+      label: "Salvar",
+      detail: savedNow ? "Deck salvo" : state.mode === "create" ? "Criar o deck" : "Salvar mudanças",
+      state: stepState(2),
+    },
+    { label: "Gerar .apkg", detail: state.downloadUrl ? "Arquivo pronto" : canGenerateApkg ? "Liberado" : "Para o Anki", state: stepState(3) },
+  ];
+
+  const statusText = state.isDirty && state.mode === "update" && state.selectedDeckId
+    ? "Alterações pendentes"
     : state.isSaved && state.isConfirmed
       ? "Deck pronto"
       : state.isValidated
         ? "Validado"
-        : "Aguardando validacao";
+        : "Aguardando validação";
+  const statusKind = statusText === "Alterações pendentes" ? "alerta" : statusText === "Aguardando validação" ? "neutro" : "sucesso";
+
+  let hint = "";
+  if (state.downloadUrl) hint = "Arquivo pronto: baixe e importe no Anki.";
+  else if (state.mode === "create" && !state.deckName.trim()) hint = "Comece dando um nome ao deck.";
+  else if (state.mode === "update" && !state.selectedDeckId) hint = "Selecione um deck salvo.";
+  else if (lines.length === 0) hint = "Cole a lista de cartas para continuar.";
+  else if (checkFailed) hint = "Corrija as linhas com erro e busque de novo.";
+  else if (canCreateDeck) hint = "Tudo conferido: crie o deck.";
+  else if (canSaveDeck) hint = "Tudo conferido: salve as mudanças.";
+  else if (canGenerateApkg) hint = "Deck salvo: gere o arquivo .apkg.";
+  else if (!state.isValidated || state.isDirty) hint = "Busque as cartas para conferir a lista. Só depois dá para salvar e gerar o .apkg.";
+
+  const primary: "search" | "save" | "generate" | "download" = state.downloadUrl
+    ? "download"
+    : canCreateDeck || canSaveDeck
+      ? "save"
+      : canGenerateApkg
+        ? "generate"
+        : "search";
+  const buttonClass = (name: typeof primary) => (primary === name ? "" : "secundario");
+
+  // Atalhos: Ctrl/Cmd+Enter busca, Ctrl/Cmd+S cria ou salva, "/" procura na previa, "?" mostra a ajuda.
+  const shortcut = useRef<(event: KeyboardEvent) => void>(() => {});
+  shortcut.current = (event) => {
+    if (document.querySelector("dialog[open]")) return;
+    const command = event.ctrlKey || event.metaKey;
+    const target = event.target as HTMLElement | null;
+    const typing = Boolean(target?.closest("input, textarea, select"));
+
+    if (command && event.key === "Enter") {
+      event.preventDefault();
+      if (canValidateCards) void handlePreview();
+    } else if (command && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (canCreateDeck) void handleCreateDeck();
+      else if (canSaveDeck) void handleSaveDeck();
+      else if (!isBusy && hint) dispatch({ type: "SET_NOTICE", notice: { kind: "info", text: hint } });
+    } else if (!typing && !command && event.key === "/") {
+      event.preventDefault();
+      setTab("cartas");
+      window.setTimeout(() => searchInput.current?.focus());
+    } else if (!typing && !command && event.key === "?") {
+      setDialog("help");
+    }
+  };
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => shortcut.current(event);
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
+
+  const lockedCreate = state.mode === "create" && state.isSaved;
 
   return (
-    <main className="app-shell">
-      <section className="workspace">
-        <div className="deck-form">
-          <div className="title-row">
-            <div>
-              <p className="eyebrow">Magic Anki Deck Generator</p>
-              <h1>{state.mode === "create" ? "Criar deck Anki" : "Atualizar deck Anki"}</h1>
-            </div>
+    <div className="app" data-aba={tab}>
+      <Header mode={state.mode} busy={isBusy} onMode={selectMode} onHelp={() => setDialog("help")} />
+      <Steps steps={steps} />
 
-            <span className="status-pill">{statusText}</span>
+      <div className="abas" role="group" aria-label="Parte da tela">
+        <button type="button" aria-pressed={tab === "lista"} onClick={() => setTab("lista")}>
+          Lista{openErrors.length > 0 && <span className="contador contador-erro">{openErrors.length}</span>}
+        </button>
+        <button type="button" aria-pressed={tab === "cartas"} onClick={() => setTab("cartas")}>
+          Cartas{state.preview && <span className="contador">{state.preview.cards.length}</span>}
+        </button>
+      </div>
+
+      <main className="bancada">
+        <section className="painel" aria-label={state.mode === "create" ? "Criar deck Anki" : "Atualizar deck Anki"}>
+          <div className="painel-topo">
+            <h2>{state.mode === "create" ? "Criar deck Anki" : "Atualizar deck Anki"}</h2>
+            <span className={`selo selo-${statusKind}`}>{statusText}</span>
           </div>
 
-          <div className="mode-switch" aria-label="Escolha do fluxo">
-            <button
-              type="button"
-              className={state.mode === "create" ? "active" : "secondary"}
-              onClick={() => selectMode("create")}
-              disabled={isBusy}
-            >
-              <Plus size={18} />
-              Novo deck
-            </button>
-
-            <button
-              type="button"
-              className={state.mode === "update" ? "active" : "secondary"}
-              onClick={() => selectMode("update")}
-              disabled={isBusy}
-            >
-              <RefreshCcw size={18} />
-              Atualizar deck
-            </button>
-          </div>
-
-          {state.mode === "create" && (
-            <>
-              <label>
-                Nome do deck
-                <input
-                  value={state.deckName}
-                  onChange={(event) => dispatch({ type: "SET_DECK_NAME", value: event.target.value })}
-                  placeholder="Meu deck de estudos"
-                  disabled={isBusy || state.isSaved}
-                />
-              </label>
-
-              <label>
-                Descricao
-                <input
-                  value={state.description}
-                  onChange={(event) => dispatch({ type: "SET_DESCRIPTION", value: event.target.value })}
-                  placeholder="Opcional"
-                  disabled={isBusy || state.isSaved}
-                />
-              </label>
-            </>
-          )}
-
-          {state.mode === "update" && (
-            <label>
-              Deck salvo
-              <div className="select-row">
-                <select
-                  value={state.selectedDeckId}
-                  onChange={(event) => dispatch({ type: "SET_SELECTED_DECK", deckId: event.target.value })}
-                  disabled={isBusy}
-                >
-                  {state.decks.length === 0 && <option value="">Nenhum deck salvo</option>}
-                  {state.decks.map((deck) => (
-                    <option value={deck.id} key={deck.id}>
-                      {deck.name}
-                    </option>
-                  ))}
-                </select>
-
-                <button type="button" className="icon-button secondary" onClick={loadSavedDecks} disabled={isBusy}>
-                  {state.loading === "decks" ? <Loader2 className="spin" size={18} /> : <FolderOpen size={18} />}
-                </button>
-              </div>
-            </label>
-          )}
-
-          <label>
-            Lista de cartas
-            <textarea
-              value={state.cardList}
-              onChange={(event) => dispatch({ type: "SET_CARD_LIST", value: event.target.value })}
-              placeholder={SAMPLE_LIST}
-              rows={12}
-              disabled={isBusy || state.loading === "details" || (state.mode === "create" && state.isSaved)}
-            />
-          </label>
-
-          <div className="actions">
-            <button type="button" className="secondary" onClick={handlePreview} disabled={!canValidateCards}>
-              {state.loading === "preview" ? <Loader2 className="spin" size={18} /> : <Search size={18} />}
-              Buscar cartas
-            </button>
-
+          <div className="painel-corpo">
             {state.mode === "create" ? (
-              <button type="button" onClick={handleCreateDeck} disabled={!canCreateDeck}>
-                {state.loading === "create" ? <Loader2 className="spin" size={18} /> : <Plus size={18} />}
-                Criar deck
-              </button>
+              <div className="campos">
+                <label className="campo">
+                  <span>Nome do deck</span>
+                  <input
+                    ref={nameInput}
+                    value={state.deckName}
+                    onChange={(event) => {
+                      setErrors((current) => ({ ...current, deckName: undefined }));
+                      dispatch({ type: "SET_DECK_NAME", value: event.target.value });
+                    }}
+                    placeholder="Meu deck de estudos"
+                    maxLength={180}
+                    disabled={isBusy || lockedCreate}
+                    aria-invalid={Boolean(errors.deckName)}
+                    aria-describedby={errors.deckName ? "erro-nome" : undefined}
+                  />
+                  {errors.deckName && (
+                    <span className="campo-erro" id="erro-nome">
+                      <AlertCircle size={14} /> {errors.deckName}
+                    </span>
+                  )}
+                </label>
+                <label className="campo">
+                  <span>Descrição</span>
+                  <input
+                    value={state.description}
+                    onChange={(event) => dispatch({ type: "SET_DESCRIPTION", value: event.target.value })}
+                    placeholder="Opcional"
+                    disabled={isBusy || lockedCreate}
+                  />
+                </label>
+              </div>
             ) : (
-              <>
-                <button type="button" onClick={handleSaveDeck} disabled={!canSaveDeck}>
-                  {state.loading === "save" ? <Loader2 className="spin" size={18} /> : <Save size={18} />}
-                  Salvar deck
+              <div className="campo">
+                <span id="rotulo-deck">Deck salvo</span>
+                <div className="deck-linha">
+                <button type="button" className="deck-atual" onClick={() => setDialog("decks")} disabled={isBusy} aria-labelledby="rotulo-deck deck-atual-nome">
+                  <span className="deck-atual-texto">
+                    <strong id="deck-atual-nome">{deckName || (state.loading === "decks" ? "Carregando…" : "Nenhum deck salvo")}</strong>
+                    {selectedDeck && (
+                      <span className="codigo">
+                        {formatDate(selectedDeck.createdAt)}
+                        {selectedDeck.createdAt ? " · " : ""}
+                        {state.decks.length} {state.decks.length === 1 ? "deck" : "decks"}
+                      </span>
+                    )}
+                  </span>
+                  {state.loading === "decks" || state.loading === "details" ? <Loader2 className="spin" size={17} /> : <ChevronsUpDown size={17} />}
                 </button>
+                <button
+                  type="button"
+                  className="secundario quadrado deck-editar"
+                  onClick={openEdit}
+                  disabled={isBusy || !selectedDeck}
+                  aria-label="Editar nome e descrição"
+                  title="Editar nome e descrição"
+                >
+                  <Pencil size={16} />
+                </button>
+                </div>
+                {selectedDeck?.description && <span className="deck-descricao">{selectedDeck.description}</span>}
+                {errors.selectedDeckId && <span className="campo-erro"><AlertCircle size={14} /> {errors.selectedDeckId}</span>}
+              </div>
+            )}
 
-                <button type="button" onClick={handleGenerateApkg} disabled={!canGenerateApkg}>
-                  {state.loading === "generate" ? <Loader2 className="spin" size={18} /> : <Wand2 size={18} />}
-                  Gerar arquivo .apkg
-                </button>
+            <ListEditor
+              ref={editor}
+              value={state.cardList}
+              preview={state.preview}
+              disabled={isBusy || lockedCreate}
+              error={errors.cardList}
+              placeholder={SAMPLE_LIST}
+              canUndo={undoList !== null}
+              onChange={changeList}
+              onOrganize={replaceList}
+              onUndo={() => undoList !== null && changeList(undoList)}
+              onFileError={(text) => dispatch({ type: "SET_NOTICE", notice: { kind: "error", text } })}
+            />
 
-                <button type="button" className="danger" onClick={handleDeleteDeck} disabled={!canDeleteDeck}>
-                  {state.loading === "delete" ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}
-                  Excluir deck
-                </button>
-              </>
+            {openErrors.length > 0 && (
+              <div className="erros" role="group" aria-label="Cartas com erro">
+                <h3>
+                  <AlertCircle size={15} /> {openErrors.length === 1 ? "1 carta com erro" : `${openErrors.length} cartas com erro`}
+                </h3>
+                <ul>
+                  {openErrors.map((error) => (
+                    <li key={`${error.inputOrder}-${error.name}`}>
+                      <div>
+                        <strong className="codigo">{error.originalLine}</strong>
+                        <span>{errorReason(error)}</span>
+                      </div>
+                      {error.suggestions && error.suggestions.length > 0 && (
+                        <ul className="sugestoes" aria-label={`Sugestões para ${error.name}`}>
+                          {error.suggestions.map((suggestion) => (
+                            <li key={suggestion.name}>
+                              <button type="button" onClick={() => applySuggestion(error, suggestion.name)} disabled={isBusy} aria-label={`Usar ${suggestion.name}`}>
+                                {suggestion.image ? <img src={suggestion.image} alt="" loading="lazy" /> : <i aria-hidden="true" />}
+                                <span className="sugestao-texto">
+                                  <strong>{suggestion.name}</strong>
+                                  <span>
+                                    {suggestion.typeLine ? `${suggestion.typeLine} · ` : ""}
+                                    {suggestion.source === "database" ? "Banco local" : "Scryfall"}
+                                  </span>
+                                </span>
+                                <span className="sugestao-usar">Usar</span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <div className="erros-acoes">
+                        <button
+                          type="button"
+                          className="texto"
+                          onClick={() => editor.current?.goToLine(splitLines(state.cardList).findIndex((line) => line.trim() === error.originalLine))}
+                        >
+                          Ir à linha
+                        </button>
+                        <a className="texto" href={`https://scryfall.com/search?q=${encodeURIComponent(error.name)}`} target="_blank" rel="noreferrer">
+                          Procurar <ExternalLink size={12} />
+                        </a>
+                        <button
+                          type="button"
+                          className="texto perigo"
+                          onClick={() => removeErrorLine(error.originalLine)}
+                          disabled={isBusy}
+                          aria-label={`Remover a linha ${error.originalLine}`}
+                        >
+                          Remover
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
 
-          {state.notice && (
-            <div className={`notice ${state.notice.kind}`}>
-              {state.notice.kind === "success" ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
-              {state.notice.text}
-            </div>
-          )}
-
-          {state.mode === "update" && !canGenerateApkg && (
-            <p className="muted">
-              Para gerar o .apkg, o deck precisa estar salvo, confirmado, validado e sem alteracoes pendentes.
-            </p>
-          )}
-
-          {state.downloadUrl && (
-            <a className="download-button" href={state.downloadUrl}>
-              <Download size={18} />
-              Baixar arquivo .apkg
-            </a>
-          )}
-
-          {state.currentDeck && <p className="muted">Deck ativo: {state.currentDeck.name}</p>}
-
-          {selectedDeck && state.mode === "update" && !state.currentDeck && <p className="muted">Atualizando: {selectedDeck.name}</p>}
-
-          {state.preview?.summary && (
-            <div className="change-summary">
-              <span>Total: {state.preview.summary.total}</span>
-              <span>No deck: {state.preview.summary.existingInDeck}</span>
-              <span>Banco: {state.preview.summary.existingInDatabase}</span>
-              <span>Scryfall: {state.preview.summary.newFromScryfall}</span>
-              <span>Invalidas: {state.preview.summary.invalid}</span>
-              <span>Removidas: {state.preview.summary.removed}</span>
-            </div>
-          )}
-
-          {state.lastChanges && (
-            <div className="change-summary">
-              <span>Mantidas: {state.lastChanges.kept}</span>
-              <span>Banco: {state.lastChanges.addedFromDatabase}</span>
-              <span>Scryfall: {state.lastChanges.addedFromScryfall}</span>
-              <span>Removidas: {state.lastChanges.removed.length}</span>
-            </div>
-          )}
-        </div>
-
-        <div className="preview-panel">
-          <div className="panel-header">
-            <h2>Previa das cartas</h2>
-            {state.loading === "generate" && <span>Gerando pacote...</span>}
-            {state.loading === "details" && <span>Carregando deck...</span>}
-          </div>
-
-          {!state.preview && <p className="empty-state">Busque as cartas ou selecione um deck salvo para ver a previa.</p>}
-
-          {state.preview && (
-            <>
-              <div className="card-grid">
-                {state.preview.cards.map((item) => (
-                  <article className="card-row" key={`${item.card.id}-${item.inputOrder}`}>
-                    {firstImage(item.card) ? (
-                      <img src={firstImage(item.card)} alt={item.card.name} />
-                    ) : (
-                      <div className="image-placeholder" />
-                    )}
-
-                    <span
-                      className={`source-icon ${item.resolutionSource}`}
-                      title={item.resolutionSource === "database" ? "Banco local" : "Scryfall"}
-                      aria-label={item.resolutionSource === "database" ? "Banco local" : "Scryfall"}
-                    >
-                      {item.resolutionSource === "database" ? <Database size={15} /> : <Cloud size={15} />}
-                    </span>
-                  </article>
-                ))}
-              </div>
-
-              {validationErrors.length > 0 && (
-                <div className="errors">
-                  <h3>Cartas com erro</h3>
-
-                  {validationErrors.map((error) => (
-                    <p key={`${error.inputOrder}-${error.name}`}>{error.message}</p>
-                  ))}
-                </div>
+          <div className="painel-pe">
+            <div aria-live="polite" className="painel-aviso">
+              {state.loading ? (
+                <p className="aviso aviso-info">
+                  <Loader2 className="spin" size={16} /> {BUSY_TEXT[state.loading]}… <Elapsed key={state.loading} />
+                </p>
+              ) : state.notice ? (
+                <p className={`aviso aviso-${state.notice.kind}`} role={state.notice.kind === "error" ? "alert" : undefined}>
+                  {state.notice.kind === "success" ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                  <span>{state.notice.text}</span>
+                  {state.notice.restoreDeckId && (
+                    <button type="button" className="texto aviso-acao" onClick={() => void handleRestoreDeck(state.notice!.restoreDeckId!)}>
+                      Desfazer
+                    </button>
+                  )}
+                  <button type="button" className="icone icone-mini" aria-label="Fechar aviso" onClick={() => dispatch({ type: "SET_NOTICE", notice: null })}>
+                    <X size={14} />
+                  </button>
+                </p>
+              ) : (
+                hint && <p className="dica">{hint}</p>
               )}
-            </>
-          )}
-        </div>
-      </section>
-    </main>
+            </div>
+
+            <div className="acoes">
+              <button type="button" className={buttonClass("search")} onClick={handlePreview} disabled={!canValidateCards}>
+                {state.loading === "preview" ? <Loader2 className="spin" size={17} /> : <Search size={17} />}
+                Buscar cartas
+              </button>
+
+              {state.mode === "create" ? (
+                <button type="button" className={buttonClass("save")} onClick={handleCreateDeck} disabled={!canCreateDeck}>
+                  {state.loading === "create" ? <Loader2 className="spin" size={17} /> : <Plus size={17} />}
+                  Criar deck
+                </button>
+              ) : (
+                <>
+                  <button type="button" className={buttonClass("save")} onClick={handleSaveDeck} disabled={!canSaveDeck}>
+                    {state.loading === "save" ? <Loader2 className="spin" size={17} /> : <Save size={17} />}
+                    Salvar deck
+                  </button>
+                  <button type="button" className={`${buttonClass("generate")} acao-gerar`} onClick={handleGenerateApkg} disabled={!canGenerateApkg}>
+                    {state.loading === "generate" ? <Loader2 className="spin" size={17} /> : <Wand2 size={17} />}
+                    Gerar .apkg
+                  </button>
+                  <button
+                    type="button"
+                    className="secundario perigo quadrado"
+                    onClick={() => setDialog("delete")}
+                    disabled={!canDeleteDeck}
+                    aria-label="Excluir deck"
+                    title="Excluir deck"
+                  >
+                    {state.loading === "delete" ? <Loader2 className="spin" size={17} /> : <Trash2 size={17} />}
+                  </button>
+                </>
+              )}
+
+              {state.downloadUrl && (
+                <a className="botao acao-baixar" href={state.downloadUrl}>
+                  <Download size={17} />
+                  Baixar arquivo .apkg
+                </a>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <PreviewPanel
+          preview={state.preview}
+          savedPreview={state.savedPreview}
+          lastChanges={state.lastChanges}
+          loading={state.loading}
+          stale={stale}
+          showDiff={showDiff}
+          title={state.mode === "create" ? state.deckName.trim() || "Novo deck" : deckName || "Deck salvo"}
+          searchRef={searchInput}
+          expected={lines.length}
+          emptyText={
+            state.mode === "create" ? (
+              <>
+                <strong>A bancada está livre</strong>
+                <p>Dê um nome ao deck, cole a lista e toque em “Buscar cartas”. As imagens aparecem aqui para você conferir antes de salvar.</p>
+                {!state.cardList && (
+                  <button type="button" className="secundario" onClick={() => replaceList(SAMPLE_LIST)}>
+                    Usar lista de exemplo
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <strong>{state.decks.length === 0 ? "Nenhum deck para atualizar" : "Deck não carregado"}</strong>
+                <p>
+                  {state.decks.length === 0
+                    ? "Crie o primeiro deck ou confira se o backend está ligado e tente de novo."
+                    : "Escolha um deck salvo para ver a lista e as cartas."}
+                </p>
+                <div className="previa-vazia-acoes">
+                  <button
+                    type="button"
+                    className="secundario"
+                    onClick={() => {
+                      void loadSavedDecks();
+                      if (state.selectedDeckId && !state.currentDeck) void loadDeckDetails(state.selectedDeckId);
+                    }}
+                  >
+                    Tentar de novo
+                  </button>
+                  {state.decks.length > 0 && (
+                    <button type="button" onClick={() => setDialog("decks")}>
+                      Escolher deck
+                    </button>
+                  )}
+                </div>
+              </>
+            )
+          }
+        />
+      </main>
+
+      {dialog === "decks" && (
+        <DeckPicker
+          decks={state.decks}
+          selectedId={state.selectedDeckId}
+          loading={isBusy}
+          error={state.notice?.kind === "error" ? state.notice.text : undefined}
+          onSelect={selectDeck}
+          onReload={loadSavedDecks}
+          trash={trash}
+          onOpenTrash={loadTrash}
+          onRestore={handleRestoreDeck}
+          notice={state.notice?.kind === "success" ? state.notice.text : undefined}
+          onClose={() => setDialog(null)}
+        />
+      )}
+
+      {dialog === "delete" && (
+        <Dialog title="Excluir deck" onClose={() => setDialog(null)} className="dialogo-confirma">
+          <p>
+            Excluir <strong>“{deckName || "este deck"}”</strong>
+            {selectedDeck?.createdAt && <>, criado em <span className="codigo">{formatDate(selectedDeck.createdAt)}</span></>}? Ele vai para a lixeira e pode ser restaurado em “Decks salvos”.
+          </p>
+          <p className="sutil">As cartas e as notas continuam guardadas. Na lixeira, o deck não pode ser atualizado nem gerar .apkg. O que já foi importado no Anki não é apagado.</p>
+          <div className="dialogo-acoes">
+            <button type="button" className="secundario" autoFocus onClick={() => setDialog(null)}>
+              Cancelar
+            </button>
+            <button type="button" className="botao-perigo" onClick={handleDeleteDeck}>
+              <Trash2 size={17} /> Excluir deck
+            </button>
+          </div>
+        </Dialog>
+      )}
+
+      {dialog === "edit" && (
+        <Dialog title="Editar deck" onClose={() => state.loading !== "edit" && setDialog(null)} className="dialogo-confirma">
+          <form
+            className="form-editar"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!isBusy) void handleEditDeck();
+            }}
+          >
+            <label className="campo">
+              <span>Nome do deck</span>
+              <input
+                autoFocus
+                value={editForm.name}
+                maxLength={180}
+                disabled={isBusy}
+                aria-invalid={Boolean(editForm.error)}
+                aria-describedby={editForm.error ? "erro-editar" : undefined}
+                onChange={(event) => setEditForm({ ...editForm, name: event.target.value, error: "" })}
+              />
+              {editForm.error && (
+                <span className="campo-erro" id="erro-editar" role="alert">
+                  <AlertCircle size={14} /> {editForm.error}
+                </span>
+              )}
+            </label>
+            <label className="campo">
+              <span>Descrição</span>
+              <input
+                value={editForm.description}
+                placeholder="Opcional"
+                disabled={isBusy}
+                onChange={(event) => setEditForm({ ...editForm, description: event.target.value })}
+              />
+            </label>
+            {editForm.name.trim() !== deckName && (
+              <div className="aviso aviso-info efeito-anki">
+                <AlertCircle size={16} />
+                <span>O progresso não se perde. Mas o Anki junta decks pelo nome: se este já foi importado, renomeie também dentro do Anki antes de importar o novo arquivo. Sem isso, as cartas antigas ficam no deck antigo e só as novas entram em um deck com o nome novo.</span>
+              </div>
+            )}
+            <div className="dialogo-acoes">
+              <button type="button" className="secundario" onClick={() => setDialog(null)} disabled={isBusy}>
+                Cancelar
+              </button>
+              <button type="submit" disabled={isBusy}>
+                {state.loading === "edit" ? <Loader2 className="spin" size={17} /> : <Save size={17} />} Salvar
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {dialog === "discard" && (
+        <Dialog title="Descartar mudanças?" onClose={() => setDialog(null)} className="dialogo-confirma">
+          <p>A lista de <strong>“{deckName}”</strong> foi alterada e ainda não foi salva.</p>
+          <div className="dialogo-acoes">
+            <button type="button" className="secundario" autoFocus onClick={() => setDialog(null)}>
+              Continuar editando
+            </button>
+            <button
+              type="button"
+              className="botao-perigo"
+              onClick={() => {
+                setDialog(null);
+                pending?.run();
+                setPending(null);
+              }}
+            >
+              Descartar
+            </button>
+          </div>
+        </Dialog>
+      )}
+
+      {dialog === "help" && (
+        <Dialog title="Atalhos do teclado" onClose={() => setDialog(null)} className="dialogo-confirma">
+          <dl className="atalhos">
+            <div><dt><kbd>Ctrl</kbd> ou <kbd>⌘</kbd> + <kbd>Enter</kbd></dt><dd>Buscar cartas</dd></div>
+            <div><dt><kbd>Ctrl</kbd> ou <kbd>⌘</kbd> + <kbd>S</kbd></dt><dd>Criar ou salvar o deck</dd></div>
+            <div><dt><kbd>/</kbd></dt><dd>Procurar na prévia</dd></div>
+            <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Trocar a carta ampliada</dd></div>
+            <div><dt><kbd>V</kbd></dt><dd>Virar a carta ampliada</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Fechar a janela</dd></div>
+          </dl>
+        </Dialog>
+      )}
+    </div>
   );
 }

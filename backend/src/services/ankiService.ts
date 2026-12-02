@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Card, CardFace, Deck } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
+import { SCRYFALL_USER_AGENT } from "../lib/scryfallClient.js";
 import { findCardsByDeck } from "../repositories/cardRepository.js";
 import {
   createExport,
@@ -13,6 +14,7 @@ import {
   upsertAnkiNote,
   upsertMediaFile,
 } from "../repositories/ankiRepository.js";
+import { deckNotFound, HttpError } from "../utils/httpError.js";
 import { sha256 } from "../utils/hash.js";
 import { escapeHtml, imgTag } from "../utils/html.js";
 
@@ -48,7 +50,41 @@ function hasExportableImage(card: CardWithFaces) {
   return Boolean(card.imageLarge || card.imageNormal);
 }
 
+async function fetchImage(cardName: string, url: string) {
+  let response: Response;
+
+  try {
+    response = await fetch(url, { headers: { "User-Agent": SCRYFALL_USER_AGENT, Accept: "image/*" } });
+  } catch {
+    throw new Error(`Nao foi possivel baixar a imagem da carta "${cardName}": sem conexao com o Scryfall.`);
+  }
+
+  if (!response.ok) {
+    throw new Error(`Nao foi possivel baixar a imagem da carta "${cardName}": ${await refusalReason(response)}.`);
+  }
+
+  try {
+    return { buffer: Buffer.from(await response.arrayBuffer()), mimeType: response.headers.get("content-type") || undefined };
+  } catch {
+    throw new Error(`Nao foi possivel baixar a imagem da carta "${cardName}": a conexao caiu no meio do download.`);
+  }
+}
+
+async function refusalReason(response: Response) {
+  if (response.status === 404) return "a imagem nao existe mais no Scryfall (erro 404)";
+  if (response.status === 429) return "o Scryfall limitou os downloads, tente mais tarde (erro 429)";
+  if (response.status >= 500) return `o Scryfall falhou (erro ${response.status})`;
+
+  // Nas demais recusas, o Scryfall explica o motivo em JSON.
+  const details = await response
+    .json()
+    .then((body: { details?: unknown }) => (typeof body.details === "string" ? body.details.slice(0, 200).replace(/[\s.]+$/, "") : ""))
+    .catch(() => "");
+  return `o Scryfall recusou (erro ${response.status}${details ? `: ${details}` : ""})`;
+}
+
 async function downloadMedia(input: {
+  cardName: string;
   cardId: string;
   cardFaceId?: string;
   mediaKind: string;
@@ -65,12 +101,7 @@ async function downloadMedia(input: {
     // Continue and download the file.
   }
 
-  const response = await fetch(input.sourceUrl);
-  if (!response.ok) {
-    throw new Error(`Erro ao baixar imagem: ${input.sourceUrl}`);
-  }
-
-  const buffer = Buffer.from(await response.arrayBuffer());
+  const { buffer, mimeType } = await fetchImage(input.cardName, input.sourceUrl);
   await fs.writeFile(filePath, buffer);
 
   await upsertMediaFile({
@@ -79,7 +110,7 @@ async function downloadMedia(input: {
     mediaKind: input.mediaKind,
     sourceUrl: input.sourceUrl,
     filename: input.filename,
-    mimeType: response.headers.get("content-type") || undefined,
+    mimeType,
     fileSizeBytes: BigInt(buffer.byteLength),
     sha256: sha256(buffer),
   });
@@ -103,6 +134,7 @@ async function buildCardMedia(card: CardWithFaces): Promise<{
       if (face.imageArtCrop) {
         const filename = mediaFilename(card.id, "art-crop", face.imageArtCrop, face.faceIndex);
         const media = await downloadMedia({
+          cardName: card.name,
           cardId: card.id,
           cardFaceId: face.id,
           mediaKind: "art_crop",
@@ -117,6 +149,7 @@ async function buildCardMedia(card: CardWithFaces): Promise<{
       if (fullImage) {
         const filename = mediaFilename(card.id, "full", fullImage, face.faceIndex);
         const media = await downloadMedia({
+          cardName: card.name,
           cardId: card.id,
           cardFaceId: face.id,
           mediaKind: face.imageLarge ? "large" : "normal",
@@ -142,6 +175,7 @@ async function buildCardMedia(card: CardWithFaces): Promise<{
   if (card.imageArtCrop) {
     const filename = mediaFilename(card.id, "art-crop", card.imageArtCrop);
     const media = await downloadMedia({
+      cardName: card.name,
       cardId: card.id,
       mediaKind: "art_crop",
       sourceUrl: card.imageArtCrop,
@@ -155,6 +189,7 @@ async function buildCardMedia(card: CardWithFaces): Promise<{
   if (fullImage) {
     const filename = mediaFilename(card.id, "full", fullImage);
     const media = await downloadMedia({
+      cardName: card.name,
       cardId: card.id,
       mediaKind: card.imageLarge ? "large" : "normal",
       sourceUrl: fullImage,
@@ -219,11 +254,11 @@ export async function generateApkg(deckId: string) {
   });
 
   if (!deck) {
-    throw new Error("Deck nao encontrado.");
+    throw deckNotFound();
   }
 
   if (!deck.isActive) {
-    throw new Error("Deck arquivado nao pode gerar arquivo .apkg.");
+    throw new HttpError(409, "Deck na lixeira nao pode gerar arquivo .apkg. Restaure o deck antes.");
   }
 
   const deckCards = await findCardsByDeck(deckId);

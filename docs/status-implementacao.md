@@ -214,3 +214,16 @@ Resultado:
 - Backend TypeScript compilou com sucesso;
 - Frontend TypeScript compilou com sucesso;
 - Vite gerou build de producao com sucesso.
+
+## 8. Atualizacao de dezembro de 2026
+
+Sem migracao e sem dependencia nova:
+
+- Nome exato antes do aproximado: `cardService.ts`, `scryfallClient.ts`, `cardNames.ts`;
+- `PATCH /api/decks/:deckId`: edita nome e descricao;
+- `DELETE /api/decks/:deckId`: agora move para a lixeira;
+- `GET /api/decks/trash`: lista a lixeira;
+- `POST /api/decks/:deckId/restore`: restaura;
+- Erros da previa passam a trazer `suggestions`; os codigos `not_exact` e `ambiguous` sao novos;
+- Deck inexistente ou na lixeira responde 404, e 409 ao tentar gerar;
+- Testes em `backend/tests`, com `npm test` e banco descartavel.

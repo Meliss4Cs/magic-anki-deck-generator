@@ -23,6 +23,8 @@ export type ScryfallCard = {
   id: string;
   oracle_id?: string;
   name: string;
+  flavor_name?: string;
+  printed_name?: string;
   lang?: string;
   layout?: string;
   type_line?: string;

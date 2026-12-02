@@ -2,6 +2,10 @@ export type CardFace = {
   id: string;
   faceIndex: number;
   name: string;
+  manaCost?: string | null;
+  typeLine?: string | null;
+  oracleText?: string | null;
+  colors?: string[] | null;
   imageArtCrop?: string;
   imageNormal?: string;
   imageLarge?: string;
@@ -13,6 +17,13 @@ export type Card = {
   name: string;
   typeLine?: string;
   manaCost?: string;
+  /** Campos que a API ja devolvia e a tela passou a aproveitar. */
+  cmc?: string | number | null;
+  oracleText?: string | null;
+  colors?: string[] | null;
+  colorIdentity?: string[] | null;
+  setCode?: string | null;
+  collectorNumber?: string | null;
   imageArtCrop?: string;
   imageNormal?: string;
   imageLarge?: string;
@@ -33,6 +44,14 @@ export type PreviewError = {
   name: string;
   message: string;
   code: string;
+  suggestions?: CardSuggestion[];
+};
+
+export type CardSuggestion = {
+  name: string;
+  image?: string;
+  typeLine?: string;
+  source: "database" | "scryfall";
 };
 
 export type DeckPreviewResponse = {
@@ -51,9 +70,11 @@ export type DeckPreviewResponse = {
 export type Deck = {
   id: string;
   name: string;
-  description?: string;
+  description?: string | null;
   ankiDeckId: string;
   ankiModelId: string;
+  createdAt?: string;
+  updatedAt?: string;
 };
 
 export type CreateDeckResponse = {

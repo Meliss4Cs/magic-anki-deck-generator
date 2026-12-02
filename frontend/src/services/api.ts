@@ -76,6 +76,24 @@ export function deleteDeck(deckId: string) {
   });
 }
 
+export function editDeck(deckId: string, input: { name: string; description: string }) {
+  return request<Deck>(`/decks/${deckId}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export function listTrash() {
+  return request<Deck[]>("/decks/trash");
+}
+
+export function restoreDeck(deckId: string) {
+  return request<Deck>(`/decks/${deckId}/restore`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
 export function generateApkg(deckId: string) {
   return request<GenerateResponse>(`/decks/${deckId}/generate`, {
     method: "POST",

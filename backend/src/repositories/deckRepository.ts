@@ -1,4 +1,5 @@
 import { prisma } from "../lib/prisma.js";
+import { deckNotFound } from "../utils/httpError.js";
 
 export async function createDeckRecord(input: {
   userId: string;
@@ -45,31 +46,34 @@ export async function getDeckWithCards(deckId: string) {
   });
 }
 
-export async function deactivateDeck(deckId: string) {
-  return prisma.deck.update({
-    where: { id: deckId },
-    data: { isActive: false },
+export async function listTrashedDecks() {
+  return prisma.deck.findMany({
+    where: { isActive: false },
+    orderBy: { updatedAt: "desc" },
   });
 }
 
-export async function deleteDeckRecord(deckId: string) {
-  return prisma.$transaction(async (tx) => {
-    const deck = await tx.deck.findUnique({
-      where: { id: deckId },
-    });
-
-    if (!deck || !deck.isActive) {
-      throw new Error("Deck nao encontrado.");
-    }
-
-    await tx.deckCard.deleteMany({
-      where: { deckId },
-    });
-
-    return tx.deck.delete({
-      where: { id: deckId },
-    });
+/**
+ * Move o deck entre ativo e lixeira. Nada e apagado: vinculos, notas, versoes, exportacoes
+ * e identificadores do Anki ficam como estao. Devolve null se o deck nao estava no estado esperado.
+ */
+export async function setDeckActive(deckId: string, isActive: boolean) {
+  const { count } = await prisma.deck.updateMany({
+    where: { id: deckId, isActive: !isActive },
+    data: { isActive },
   });
+
+  return count === 0 ? null : getDeck(deckId);
+}
+
+/** So nome e descricao: anki_deck_id, anki_model_id e os GUIDs das notas nao mudam. */
+export async function updateDeckDetails(deckId: string, data: { name: string; description?: string | null }) {
+  const { count } = await prisma.deck.updateMany({
+    where: { id: deckId, isActive: true },
+    data,
+  });
+
+  return count === 0 ? null : getDeck(deckId);
 }
 
 export async function createDeckCard(input: {
@@ -110,6 +114,10 @@ export async function replaceDeckCards(
   }>,
 ) {
   return prisma.$transaction(async (tx) => {
+    // Trava a linha: o deck nao pode ir para a lixeira no meio da gravacao.
+    const active = await tx.deck.updateMany({ where: { id: deckId, isActive: true }, data: { isActive: true } });
+    if (active.count === 0) throw deckNotFound();
+
     const requestedCardIds = cards.map((card) => card.cardId);
     const removedDeckCards = await tx.deckCard.findMany({
       where: {

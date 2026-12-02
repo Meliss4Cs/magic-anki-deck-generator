@@ -13,17 +13,31 @@ function imageFields(images?: ScryfallCard["image_uris"]) {
   };
 }
 
-export async function findCardByNameInDatabase(name: string) {
-  return prisma.card.findFirst({
-    where: {
-      name: {
-        equals: name,
-        mode: "insensitive",
-      },
+/** Nomes de todas as cartas salvas, para comparar sem depender de acento, maiuscula ou pontuacao. */
+export async function listCardNames() {
+  return prisma.card.findMany({
+    select: {
+      id: true,
+      oracleId: true,
+      name: true,
+      layout: true,
+      faces: { select: { name: true }, orderBy: { faceIndex: "asc" } },
     },
-    include: {
-      faces: true,
-    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+}
+
+export async function findCardById(id: string) {
+  return prisma.card.findUniqueOrThrow({
+    where: { id },
+    include: { faces: { orderBy: { faceIndex: "asc" } } },
+  });
+}
+
+export async function findCardSummaries(ids: string[]) {
+  return prisma.card.findMany({
+    where: { id: { in: ids } },
+    include: { faces: { orderBy: { faceIndex: "asc" } } },
   });
 }
 

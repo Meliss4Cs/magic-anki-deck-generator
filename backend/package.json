@@ -7,6 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
+    "test": "tsx --test tests/decks.test.ts",
     "db:create": "node scripts/ensureDatabase.mjs",
     "db:setup": "npm run db:create && npm run prisma:migrate -- --name init",
     "prisma:generate": "prisma generate",

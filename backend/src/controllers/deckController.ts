@@ -3,17 +3,27 @@ import { z } from "zod";
 import {
   allDecks,
   createDeck,
-  deleteDeck,
+  editDeck,
   findDeckDetails,
+  moveDeckToTrash,
   previewDeck,
   previewDeckUpdate,
+  restoreDeck,
+  trashedDecks,
   updateDeck,
 } from "../services/deckService.js";
 import { generateApkg, toPublicDeck } from "../services/ankiService.js";
 
-const deckInputSchema = z.object({
-  name: z.string().trim().min(1, "Informe um nome para o deck antes de continuar."),
-  description: z.string().optional(),
+const deckDetailsSchema = z.object({
+  name: z
+    .string({ required_error: "Informe um nome para o deck antes de continuar." })
+    .trim()
+    .min(1, "Informe um nome para o deck antes de continuar.")
+    .max(180, "O nome do deck pode ter ate 180 caracteres."),
+  description: z.string().trim().optional(),
+});
+
+const deckInputSchema = deckDetailsSchema.extend({
   cardList: z.string().trim().min(1, "Lista de cartas e obrigatoria."),
 });
 
@@ -99,7 +109,27 @@ export async function getDeckController(req: Request, res: Response) {
 }
 
 export async function deleteDeckController(req: Request, res: Response) {
-  const deck = await deleteDeck(String(req.params.deckId));
+  const deck = await moveDeckToTrash(String(req.params.deckId));
+  return res.json(toPublicDeck(deck));
+}
+
+export async function listTrashController(_req: Request, res: Response) {
+  const decks = await trashedDecks();
+  return res.json(decks.map(toPublicDeck));
+}
+
+export async function restoreDeckController(req: Request, res: Response) {
+  const deck = await restoreDeck(String(req.params.deckId));
+  return res.json(toPublicDeck(deck));
+}
+
+export async function editDeckController(req: Request, res: Response) {
+  const input = deckDetailsSchema.safeParse(req.body);
+  if (!input.success) {
+    return res.status(400).json({ message: input.error.errors[0]?.message });
+  }
+
+  const deck = await editDeck(String(req.params.deckId), { name: input.data.name, description: input.data.description });
   return res.json(toPublicDeck(deck));
 }
 

@@ -75,11 +75,13 @@ Se nenhuma carta valida for resolvida, o sistema deve impedir a criacao.
 Para cada carta da lista:
 
 1. O sistema normaliza o nome informado;
-2. Procura a carta no banco local por nome, sem diferenciar maiusculas e minusculas;
+2. Procura a carta no banco local pelo nome exato, completo ou de uma das faces, sem diferenciar maiusculas, acentos e pontuacao;
 3. Se a carta existir no banco, reutiliza esse registro;
-4. Se a carta nao existir no banco, busca no Scryfall;
-5. Se o Scryfall retornar a carta, salva ou atualiza o registro local;
-6. Associa a carta ao novo deck.
+4. Se a carta nao existir no banco, busca no Scryfall pelo nome exato;
+5. Se o Scryfall retornar a carta com esse nome, salva ou atualiza o registro local;
+6. Associa a carta ao novo deck;
+7. Se nao houver nome exato, a linha fica invalida e o sistema oferece nomes parecidos. Uma sugestao nunca entra no deck sem escolha da pessoa;
+8. Se o nome servir para mais de uma carta, a pessoa escolhe qual usar.
 
 ### 4.4. Duplicidade
 
@@ -124,6 +126,20 @@ Para atualizar um deck:
 5. Remover do banco de notas Anki local (`anki_notes`) as notas das cartas removidas daquele deck;
 6. Criar ou atualizar os vinculos em `deck_cards` para as cartas que ficaram ou entraram;
 7. Manter o mesmo `anki_deck_id` do deck para preservar a identidade do deck no Anki.
+
+### 5.5. Edicao de nome e descricao
+
+O nome e a descricao de um deck ativo podem ser editados, com as mesmas validacoes da criacao (sem espacos nas pontas, nome obrigatorio e de ate 180 caracteres).
+
+A edicao nao altera `anki_deck_id`, `anki_model_id`, cartas nem GUIDs das notas.
+
+O aplicativo Anki reconhece o deck pelo nome ao importar. Se o deck ja foi importado, ele deve ser renomeado tambem no Anki antes da nova importacao; caso contrario, as cartas antigas (com o progresso) ficam no deck antigo e as novas entram em um deck com o nome novo.
+
+### 5.6. Lixeira
+
+Excluir um deck o move para a lixeira (`is_active = false`). Nada e apagado: cartas, notas, versoes, exportacoes e identificadores continuam guardados.
+
+Um deck na lixeira nao aparece na lista de decks e nao pode ser consultado, editado, atualizado nem gerar `.apkg`. Ele pode ser restaurado. Nao ha prazo, limpeza automatica nem exclusao definitiva.
 
 ## 6. Consulta ao Scryfall
 
@@ -173,4 +189,6 @@ O sistema ja remove o vinculo e a nota local das cartas que sairam. Para exclusa
 8. Cartas ja existentes podem ser associadas a novos decks.
 9. A atualizacao deve reconhecer cartas mantidas, adicionadas e removidas.
 10. A nova lista importada em uma atualizacao e a fonte da verdade da composicao do deck.
-11. O `.apkg` deve usar identificadores estaveis para preservar progresso das cartas mantidas no Anki.
+11. Sem nome exato, o sistema sugere e a pessoa escolhe.
+12. Excluir move o deck para a lixeira, de onde pode ser restaurado.
+13. O `.apkg` deve usar identificadores estaveis para preservar progresso das cartas mantidas no Anki.

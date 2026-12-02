@@ -2,17 +2,19 @@ import type { Card, CardFace, Deck } from "@prisma/client";
 import {
   createDeckCard,
   createDeckRecord,
-  deactivateDeck,
-  deleteDeckRecord,
   getDeck,
   getDeckWithCards,
   listDecks,
+  listTrashedDecks,
   replaceDeckCards,
+  setDeckActive,
+  updateDeckDetails,
 } from "../repositories/deckRepository.js";
 import { getOrCreateDefaultUser } from "../repositories/userRepository.js";
 import { parseCardList } from "../utils/parseCardList.js";
 import { stablePositiveInt } from "../utils/hash.js";
-import { previewCards, type PreviewCard, type PreviewError } from "./cardService.js";
+import { deckNotFound, HttpError } from "../utils/httpError.js";
+import { previewCards, suggestionFromCard, uniqueSuggestions, type PreviewCard, type PreviewError } from "./cardService.js";
 
 export type DeckPreview = {
   cards: PreviewCard[];
@@ -113,10 +115,27 @@ export async function previewDeckUpdate(input: { deckId: string; cardList: strin
   const existingDeck = await getDeckWithCards(input.deckId);
 
   if (!existingDeck || !existingDeck.isActive) {
-    throw new Error("Deck nao encontrado.");
+    throw deckNotFound();
   }
 
   const preview = await previewDeck(input.cardList);
+
+  // Linha que ja existia no deck com um nome aproximado: a carta vinculada vem como primeira sugestao.
+  const linkedCards = new Map(
+    existingDeck.deckCards
+      .filter((deckCard) => deckCard.originalInputName)
+      .map((deckCard) => [deckCard.originalInputName!.trim().toLocaleLowerCase(), deckCard.card]),
+  );
+  for (const error of preview.errors) {
+    const linked = linkedCards.get(error.name.trim().toLocaleLowerCase());
+    if (linked && error.suggestions) {
+      error.suggestions = uniqueSuggestions([suggestionFromCard(linked), ...error.suggestions]);
+      if (error.code === "not_found") {
+        error.code = "not_exact";
+        error.message = `Nenhuma carta tem exatamente o nome "${error.name}". Escolha uma sugestao ou corrija a linha.`;
+      }
+    }
+  }
 
   return {
     ...preview,
@@ -202,7 +221,7 @@ export async function updateDeck(input: {
   const existingDeck = await getDeckWithCards(input.deckId);
 
   if (!existingDeck || !existingDeck.isActive) {
-    throw new Error("Deck nao encontrado.");
+    throw deckNotFound();
   }
 
   const preview = await previewDeck(input.cardList);
@@ -279,10 +298,27 @@ export async function allDecks() {
   return listDecks();
 }
 
-export async function archiveDeck(deckId: string) {
-  return deactivateDeck(deckId);
+export async function trashedDecks() {
+  return listTrashedDecks();
 }
 
-export async function deleteDeck(deckId: string) {
-  return deleteDeckRecord(deckId);
+export async function moveDeckToTrash(deckId: string) {
+  const deck = await setDeckActive(deckId, false);
+  if (!deck) throw deckNotFound();
+  return deck;
+}
+
+export async function restoreDeck(deckId: string) {
+  const deck = await setDeckActive(deckId, true);
+  if (!deck) throw new HttpError(404, "Deck nao encontrado na lixeira.");
+  return deck;
+}
+
+export async function editDeck(deckId: string, input: { name: string; description?: string }) {
+  const deck = await updateDeckDetails(deckId, {
+    name: input.name,
+    description: input.description === undefined ? undefined : input.description || null,
+  });
+  if (!deck) throw deckNotFound();
+  return deck;
 }
